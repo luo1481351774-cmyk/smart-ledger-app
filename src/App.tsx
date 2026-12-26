@@ -63,6 +63,7 @@ export function App() {
   const [aiClassifyProgress, setAiClassifyProgress] = useState('');
   const [showInstallGuide, setShowInstallGuide] = useState(false);
   const [showUpdateNotice, setShowUpdateNotice] = useState(false);
+  const [manualUpdateCheckTick, setManualUpdateCheckTick] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
   const lastBackPressRef = useRef<number>(0);
 
@@ -223,10 +224,11 @@ export function App() {
           onNotify={showToast}
         />
 
-        {/* 新版本更新通告弹窗 & 苹果桌面端自动版本检测横幅 */}
+        {/* 新版本更新通告弹窗 & 苹果/安卓双端自动版本检测横幅 */}
         <UpdateNoticeModal
           forceOpen={showUpdateNotice}
           onCloseForce={() => setShowUpdateNotice(false)}
+          manualCheckTick={manualUpdateCheckTick}
           onNotify={showToast}
         />
 
@@ -431,6 +433,7 @@ export function App() {
                 lastNativeBackupAt={store.lastNativeBackupAt}
                 onOpenInstallGuide={() => setShowInstallGuide(true)}
                 onOpenUpdateNotice={() => setShowUpdateNotice(true)}
+                onCheckUpdate={() => setManualUpdateCheckTick((n) => n + 1)}
                 onNotify={showToast}
               />
             )}

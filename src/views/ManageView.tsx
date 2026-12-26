@@ -73,6 +73,7 @@ interface ManageViewProps {
   lastNativeBackupAt?: string | null;
   onOpenInstallGuide?: () => void;
   onOpenUpdateNotice?: () => void;
+  onCheckUpdate?: () => void;
   onNotify: (msg: string) => void;
 }
 
@@ -104,6 +105,7 @@ export const ManageView: React.FC<ManageViewProps> = ({
   lastNativeBackupAt,
   onOpenInstallGuide,
   onOpenUpdateNotice,
+  onCheckUpdate,
   onNotify,
 }) => {
   const restoreInputRef = useRef<HTMLInputElement>(null);
@@ -1069,25 +1071,37 @@ export const ManageView: React.FC<ManageViewProps> = ({
 
       {/* 5. 版本号与更新通告 */}
       {onOpenUpdateNotice && (
-        <div className="bg-white dark:bg-[#131620] rounded-[24px] p-4 border border-slate-200/70 dark:border-white/[0.07] flex items-center justify-between gap-3">
-          <div className="min-w-0">
+        <div className="bg-white dark:bg-[#131620] rounded-[24px] p-4 border border-slate-200/70 dark:border-white/[0.07] space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">
               <h3 className="text-sm font-bold text-slate-900 dark:text-white">轻账版本与更新通告</h3>
               <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 dark:bg-white/[0.08] text-slate-600 dark:text-slate-300 tabular-nums">
                 v{APP_VERSION}
               </span>
             </div>
-            <p className="text-[11px] text-slate-400 mt-0.5">
-              查看最新功能更新说明（苹果桌面端有新版会自动提醒刷新）
-            </p>
           </div>
-          <button
-            type="button"
-            onClick={onOpenUpdateNotice}
-            className="px-3 h-9 rounded-xl bg-slate-100 dark:bg-white/[0.07] hover:bg-slate-200/70 dark:hover:bg-white/[0.12] text-slate-700 dark:text-slate-200 text-xs font-semibold shrink-0 cursor-pointer"
-          >
-            查看通告
-          </button>
+          <p className="text-[11px] text-slate-400 leading-relaxed">
+            安卓版与苹果桌面端均支持自动检测新版本：有更新时弹窗一键升级，原有账单与 AI 配置全保留。
+          </p>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={onOpenUpdateNotice}
+              className="h-9 rounded-xl bg-slate-100 dark:bg-white/[0.07] hover:bg-slate-200/70 dark:hover:bg-white/[0.12] text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer"
+            >
+              查看更新通告
+            </button>
+            {onCheckUpdate && (
+              <button
+                type="button"
+                onClick={onCheckUpdate}
+                className="h-9 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>检查新版本</span>
+              </button>
+            )}
+          </div>
         </div>
       )}
     </div>
