@@ -110,13 +110,32 @@ export const ImportView: React.FC<ImportViewProps> = ({
     [transactions]
   );
 
+  const isPreviewItemNeedsReview = (it: ParsedBillItem) => {
+    if (it.isRefunded) return false;
+    if (
+      it.matchReason === 'manual' ||
+      it.matchReason === 'custom_rule' ||
+      it.matchReason === 'ai_classified' ||
+      it.matchReason === 'order_backfill'
+    ) {
+      return false;
+    }
+    return (
+      it.confidence === 'low' ||
+      it.matchReason === 'fallback' ||
+      it.matchReason === 'missing_detail' ||
+      it.categoryId === 'other_expense' ||
+      it.categoryId === 'other_income'
+    );
+  };
+
   const getAiClassifiableUnknowns = (items: ParsedBillItem[]) =>
     items.filter(
       (it) =>
         it.selected &&
         !it.isRefunded &&
         it.matchReason !== 'missing_detail' &&
-        (it.confidence === 'low' || it.categoryId === 'other_expense')
+        isPreviewItemNeedsReview(it)
     );
 
   const runAIClassifyItems = async (candidates: ParsedBillItem[]) => {
@@ -166,9 +185,8 @@ export const ImportView: React.FC<ImportViewProps> = ({
           items: updatedItems,
           stats: {
             ...prev.stats,
-            autoCategorizedCount: validItems.filter((i) => i.confidence !== 'low').length,
-            needsReviewCount: validItems.filter((i) => !i.isRefunded && i.confidence === 'low')
-              .length,
+            autoCategorizedCount: validItems.filter((i) => !isPreviewItemNeedsReview(i)).length,
+            needsReviewCount: validItems.filter((i) => isPreviewItemNeedsReview(i)).length,
           },
         };
       });
@@ -309,8 +327,8 @@ export const ImportView: React.FC<ImportViewProps> = ({
       items: updatedItems,
       stats: {
         ...preview.stats,
-        autoCategorizedCount: validItems.filter((i) => i.confidence !== 'low').length,
-        needsReviewCount: validItems.filter((i) => !i.isRefunded && i.confidence === 'low').length,
+        autoCategorizedCount: validItems.filter((i) => !isPreviewItemNeedsReview(i)).length,
+        needsReviewCount: validItems.filter((i) => isPreviewItemNeedsReview(i)).length,
       },
     });
 
@@ -369,11 +387,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
     return preview.items.filter((item) => {
       if (previewFilter === 'selected') return item.selected;
       if (previewFilter === 'review')
-        return (
-          item.selected &&
-          !item.isRefunded &&
-          (item.confidence === 'low' || item.categoryId === 'other_expense')
-        );
+        return item.selected && isPreviewItemNeedsReview(item);
       if (previewFilter === 'excluded') return !item.selected;
       return true;
     });
@@ -429,8 +443,8 @@ export const ImportView: React.FC<ImportViewProps> = ({
   // ==================== 预览与智能核对界面 ====================
   if (preview && previewSummary) {
     const excludedCount = preview.items.length - previewSummary.selectedItems.length;
-    const reviewCount = previewSummary.selectedItems.filter(
-      (i) => !i.isRefunded && (i.confidence === 'low' || i.categoryId === 'other_expense')
+    const reviewCount = previewSummary.selectedItems.filter((i) =>
+      isPreviewItemNeedsReview(i)
     ).length;
 
     return (

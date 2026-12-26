@@ -2,6 +2,11 @@ import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
 import { Loader2, Sparkles } from 'lucide-react';
 import { BottomNav } from './components/BottomNav';
 import { IosInstallPrompt } from './components/IosInstallPrompt';
+import {
+  LegalDisclaimerModal,
+  hasAcceptedLegalDisclaimer,
+  markLegalDisclaimerAccepted,
+} from './components/LegalDisclaimerModal';
 import { QuickAddSheet } from './components/QuickAddSheet';
 import { TransactionDetailSheet } from './components/TransactionDetailSheet';
 import { UpdateNoticeModal } from './components/UpdateNoticeModal';
@@ -64,6 +69,10 @@ export function App() {
   const [showInstallGuide, setShowInstallGuide] = useState(false);
   const [showUpdateNotice, setShowUpdateNotice] = useState(false);
   const [manualUpdateCheckTick, setManualUpdateCheckTick] = useState(0);
+  const [legalAccepted, setLegalAccepted] = useState<boolean>(() =>
+    hasAcceptedLegalDisclaimer()
+  );
+  const [showLegalModal, setShowLegalModal] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const lastBackPressRef = useRef<number>(0);
 
@@ -224,13 +233,27 @@ export function App() {
           onNotify={showToast}
         />
 
-        {/* 新版本更新通告弹窗 & 苹果/安卓双端自动版本检测横幅 */}
-        <UpdateNoticeModal
-          forceOpen={showUpdateNotice}
-          onCloseForce={() => setShowUpdateNotice(false)}
-          manualCheckTick={manualUpdateCheckTick}
-          onNotify={showToast}
+        {/* 首次启动隐私保护与免责声明确认弹窗（同意一次后不再打扰；设置页可随时回看） */}
+        <LegalDisclaimerModal
+          open={!legalAccepted || showLegalModal}
+          requireConsent={!legalAccepted}
+          onAccept={() => {
+            markLegalDisclaimerAccepted();
+            setLegalAccepted(true);
+            setShowLegalModal(false);
+          }}
+          onClose={() => setShowLegalModal(false)}
         />
+
+        {/* 新版本更新通告弹窗 & 苹果/安卓双端自动版本检测横幅（等隐私声明确认后再展示，避免弹窗叠加） */}
+        {legalAccepted && (
+          <UpdateNoticeModal
+            forceOpen={showUpdateNotice}
+            onCloseForce={() => setShowUpdateNotice(false)}
+            manualCheckTick={manualUpdateCheckTick}
+            onNotify={showToast}
+          />
+        )}
 
         {/* AI 后台识别状态浮条（切页面、最小化弹窗均不中断，随时点此返回查看） */}
         {((!enrichOpen && (enrichBgState.processing || enrichBgState.readyCount > 0)) ||
@@ -433,6 +456,7 @@ export function App() {
                 lastNativeBackupAt={store.lastNativeBackupAt}
                 onOpenInstallGuide={() => setShowInstallGuide(true)}
                 onOpenUpdateNotice={() => setShowUpdateNotice(true)}
+                onOpenLegalDisclaimer={() => setShowLegalModal(true)}
                 onCheckUpdate={() => setManualUpdateCheckTick((n) => n + 1)}
                 onNotify={showToast}
               />

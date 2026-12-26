@@ -11,11 +11,13 @@ import { parseBillArrayBuffer, parseBillText } from '../utils/billParser';
 import { buildLocalLearningIndex, categorizeTransaction } from '../utils/categorizer';
 import {
   extractOrdersFromText,
+  isPendingReviewBill,
   isUnclearBill,
   matchOrdersToTransactions,
 } from '../utils/orderMatcher';
 import {
   VISION_AI_PRESETS,
+  parseJsonOrdersFromAIContent,
   switchVisionPreset,
 } from '../utils/visionOrderExtractor';
 import { computePeriodStats } from '../utils/statsEngine';
@@ -578,5 +580,215 @@ describe('WeChat Pay & Alipay Bill Parser + Auto-Categorizer', () => {
         transferRedPacketMax: 1000,
       }).categoryId
     ).not.toBe('red_packet');
+  });
+
+  it('clears pending review state immediately once user confirms any category including other_expense or other_income', () => {
+    const pendingExpense: Transaction = {
+      id: 'tx_pend_1',
+      type: 'expense',
+      amount: 28,
+      categoryId: 'other_expense',
+      title: '王先生',
+      merchant: '王先生',
+      date: '2026-12-25',
+      time: '12:00',
+      timestamp: 1,
+      source: 'wechat',
+      matchReason: 'fallback',
+    };
+    expect(isPendingReviewBill(pendingExpense)).toBe(true);
+
+    // 用户在待确认里明确选择「其他」并保存后，必须立即退出待确认
+    const confirmedAsOther: Transaction = {
+      ...pendingExpense,
+      categoryId: 'other_expense',
+      matchReason: 'manual',
+      needsDetail: false,
+    };
+    expect(isPendingReviewBill(confirmedAsOther)).toBe(false);
+    expect(isUnclearBill(confirmedAsOther)).toBe(false);
+
+    // 收入「其他收入」同理
+    const confirmedIncome: Transaction = {
+      ...pendingExpense,
+      type: 'income',
+      categoryId: 'other_income',
+      matchReason: 'manual',
+      needsDetail: false,
+    };
+    expect(isPendingReviewBill(confirmedIncome)).toBe(false);
+  });
+
+  it('auto-ignores refunded or closed orders in Vision AI JSON and pasted text while keeping valid orders with promo tags', () => {
+    const aiJson = JSON.stringify([
+      {
+        productName: '秋冬加厚纯棉男袜5双装',
+        shopName: '暖足旗舰店',
+        amount: 29.9,
+        orderDate: '2026-12-24',
+        status: '交易成功',
+        isRefunded: false,
+      },
+      {
+        productName: '冬季羽绒服女长款',
+        shopName: '某服饰店',
+        amount: 399,
+        orderDate: '2026-12-23',
+        status: '退款成功',
+        isRefunded: true,
+      },
+      {
+        productName: '蓝牙耳机降噪款',
+        shopName: '某数码店',
+        amount: 129,
+        orderDate: '2026-12-22',
+        status: '已退款',
+      },
+      {
+        productName: '未付款商品',
+        shopName: '某店',
+        amount: 55,
+        status: '交易关闭',
+      },
+    ]);
+
+    const parsed = parseJsonOrdersFromAIContent(aiJson, 'test.jpg');
+    expect(parsed.orders).toHaveLength(1);
+    expect(parsed.orders[0].productName).toBe('秋冬加厚纯棉男袜5双装');
+    expect(parsed.ignoredRefundCount).toBe(3);
+
+    // 粘贴文本 / 本地 OCR：应自动过滤「退款成功」，但绝不能误杀含「退货包运费 / 极速退款」商家标签的正常订单
+    const pastedWithRefund = `某某鞋服店 >  退款成功
+冬季保暖雪地靴加绒防滑
+实付 ¥158.00
+2026-12-22
+
+三只松鼠官方旗舰店 >  已签收
+每日坚果大礼包 750g
+退货包运费 极速退款
+先用后付 实付 ¥29.90
+2026-12-24`;
+
+    const extracted = extractOrdersFromText(pastedWithRefund);
+    expect(extracted).toHaveLength(1);
+    expect(extracted[0].amount).toBe(29.9);
+    expect(extracted[0].productName).toContain('每日坚果');
+  });
+
+  it('requires name + amount verification (or unclear e-commerce BNPL + date) and refuses to blindly match by amount alone', () => {
+    const bills: Transaction[] = [
+      {
+        id: 'tx_luckin',
+        type: 'expense',
+        amount: 29.9,
+        categoryId: 'food',
+        title: '瑞幸咖啡',
+        merchant: '瑞幸咖啡',
+        product: '生椰拿铁',
+        date: '2026-12-24',
+        time: '09:00',
+        timestamp: 1,
+        source: 'wechat',
+        matchReason: 'merchant_keyword',
+      },
+      {
+        id: 'tx_person',
+        type: 'expense',
+        amount: 29.9,
+        categoryId: 'other_expense',
+        title: '王先生',
+        merchant: '王先生',
+        product: '扫二维码付款',
+        date: '2026-12-24',
+        time: '12:00',
+        timestamp: 2,
+        source: 'wechat',
+        matchReason: 'fallback',
+      },
+      {
+        id: 'tx_starbucks',
+        type: 'expense',
+        amount: 38.0,
+        categoryId: 'other_expense',
+        title: '星巴克门店',
+        merchant: '星巴克门店',
+        date: '2026-12-24',
+        time: '15:00',
+        timestamp: 3,
+        source: 'wechat',
+        matchReason: 'fallback',
+      },
+    ];
+
+    const matches = matchOrdersToTransactions(
+      [
+        {
+          id: 'o1',
+          productName: '每日坚果零食大礼包',
+          shopName: '三只松鼠官方旗舰店',
+          amount: 29.9,
+          orderDate: '2026-12-24',
+        },
+        {
+          id: 'o2',
+          productName: '太妃榛果拿铁大杯',
+          shopName: '星巴克咖啡',
+          amount: 38.0,
+          orderDate: '2026-12-24',
+        },
+      ],
+      bills,
+      [],
+      DEFAULT_CATEGORIES
+    );
+
+    // 29.9 的三只松鼠零食，绝不能仅因数字相同而误绑到 29.9 的瑞幸咖啡或王先生
+    expect(matches[0].matchedTransactionId).toBeNull();
+    expect(matches[0].selected).toBe(false);
+    expect(matches[0].matchBasis).toBe('none');
+
+    // 38.0 的星巴克咖啡，名称 + 金额双重命中，自动确认匹配
+    expect(matches[1].matchedTransactionId).toBe('tx_starbucks');
+    expect(matches[1].selected).toBe(true);
+    expect(matches[1].matchBasis).toBe('name_and_amount');
+
+    // 粘贴纯商品名称（不带价格）也应直接提取并自动归类，且优先绑定当前焦点账单
+    const nameOnlyOrders = extractOrdersFromText('冬季纯棉抗菌中筒男袜5双装\n每日坚果混合干果大礼包');
+    expect(nameOnlyOrders).toHaveLength(2);
+    expect(nameOnlyOrders[0].amount).toBe(0);
+    const nameMatched = matchOrdersToTransactions(
+      [nameOnlyOrders[0]],
+      bills,
+      [],
+      DEFAULT_CATEGORIES,
+      { focusTransactionId: 'tx_person' }
+    );
+    expect(nameMatched[0].matchedTransactionId).toBe('tx_person');
+    expect(nameMatched[0].suggestedCategoryId).toBe('fashion');
+    expect(nameMatched[0].selected).toBe(true);
+  });
+
+  it('classifies expanded v3 built-in spending and income categories accurately without breaking existing rules', () => {
+    const clsExp = (merchant: string, product: string) =>
+      categorizeTransaction({ type: 'expense', merchant, product }, [], DEFAULT_CATEGORIES).categoryId;
+    const clsInc = (merchant: string, product: string) =>
+      categorizeTransaction({ type: 'income', merchant, product }, [], DEFAULT_CATEGORIES).categoryId;
+
+    expect(clsExp('顺丰速运', '同城寄件运费')).toBe('shipping');
+    expect(clsExp('得力官方旗舰店', 'A4打印纸订书机办公用品')).toBe('office');
+    expect(clsExp('天鹅到家', '家庭深度保洁阿姨')).toBe('repair');
+    expect(clsExp('泰洁干洗店', '羽绒服干洗护理')).toBe('laundry');
+    expect(clsExp('酒仙网', '五粮液第八代白酒礼盒')).toBe('alcohol_tobacco');
+    expect(clsExp('泡泡玛特', 'LABUBU 盲盒手办')).toBe('hobbies');
+    expect(clsExp('周大福官方店', '足金黄金吊坠项链')).toBe('jewelry');
+    expect(clsExp('腾讯公益', '爱心捐赠')).toBe('charity');
+    expect(clsExp('国家税务总局', '个人所得税补税')).toBe('tax_fine');
+    expect(clsExp('腾讯天游', '王者荣耀点券充值')).toBe('gaming');
+    expect(clsExp('Steam', '黑神话悟空')).toBe('gaming');
+    expect(clsExp('网鱼网咖', '包间上网费')).toBe('gaming');
+
+    expect(clsInc('爸爸', '本月生活费')).toBe('allowance');
+    expect(clsInc('招商证券', '股票分红派息')).toBe('dividend');
+    expect(clsInc('学校财务处', '国家励志奖学金')).toBe('scholarship');
   });
 });

@@ -73,6 +73,7 @@ interface ManageViewProps {
   lastNativeBackupAt?: string | null;
   onOpenInstallGuide?: () => void;
   onOpenUpdateNotice?: () => void;
+  onOpenLegalDisclaimer?: () => void;
   onCheckUpdate?: () => void;
   onNotify: (msg: string) => void;
 }
@@ -105,6 +106,7 @@ export const ManageView: React.FC<ManageViewProps> = ({
   lastNativeBackupAt,
   onOpenInstallGuide,
   onOpenUpdateNotice,
+  onOpenLegalDisclaimer,
   onCheckUpdate,
   onNotify,
 }) => {
@@ -1102,6 +1104,16 @@ export const ManageView: React.FC<ManageViewProps> = ({
               </button>
             )}
           </div>
+          {onOpenLegalDisclaimer && (
+            <button
+              type="button"
+              onClick={onOpenLegalDisclaimer}
+              className="w-full h-9 rounded-xl bg-slate-50 dark:bg-white/[0.04] hover:bg-slate-100 dark:hover:bg-white/[0.08] border border-slate-200/70 dark:border-white/[0.06] text-slate-600 dark:text-slate-300 text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
+              <span>查看隐私保护与免责声明</span>
+            </button>
+          )}
         </div>
       )}
     </div>

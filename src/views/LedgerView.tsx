@@ -87,7 +87,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
       if (tx.type === 'expense') expense += tx.amount;
       else income += tx.amount;
       if (tx.isRefunded) refundedCount++;
-      if (isPendingReviewBill(tx) || tx.categoryId === 'other_income') {
+      if (isPendingReviewBill(tx)) {
         needsReview++;
       }
     }
@@ -129,11 +129,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
       if (flowFilter !== 'all' && tx.type !== flowFilter) return false;
       if (sourceFilter !== 'all' && tx.source !== sourceFilter) return false;
       if (categoryFilter && tx.categoryId !== categoryFilter) return false;
-      if (
-        onlyNeedsReview &&
-        !isPendingReviewBill(tx) &&
-        tx.categoryId !== 'other_income'
-      ) {
+      if (onlyNeedsReview && !isPendingReviewBill(tx)) {
         return false;
       }
       if (onlyRefunded && !tx.isRefunded) {
@@ -261,7 +257,10 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
         <div className="rounded-[20px] bg-indigo-500/10 dark:bg-indigo-500/15 border border-indigo-500/20 px-3.5 py-2.5 flex items-center justify-between gap-2.5">
           <button
             type="button"
-            onClick={() => setOnlyNeedsReview(true)}
+            onClick={() => {
+              setOnlyRefunded(false);
+              setOnlyNeedsReview(true);
+            }}
             className="flex items-start gap-2 min-w-0 text-left flex-1 cursor-pointer"
           >
             <AlertCircle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
@@ -278,9 +277,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
             type="button"
             disabled={aiClassifying}
             onClick={() => {
-              const monthPending = monthTransactions.filter(
-                (t) => isPendingReviewBill(t) || t.categoryId === 'other_income'
-              );
+              const monthPending = monthTransactions.filter((t) => isPendingReviewBill(t));
               const textTargets = monthPending.filter((t) => !isUnclearBill(t));
               if (textTargets.length > 0) {
                 void onAIClassifyPending(textTargets);
@@ -363,7 +360,13 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
           {monthSummary.needsReview > 0 && (
             <button
               type="button"
-              onClick={() => setOnlyNeedsReview((v) => !v)}
+              onClick={() =>
+                setOnlyNeedsReview((v) => {
+                  const next = !v;
+                  if (next) setOnlyRefunded(false);
+                  return next;
+                })
+              }
               className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold shrink-0 transition-colors cursor-pointer ${
                 onlyNeedsReview
                   ? 'bg-amber-500 text-white'
@@ -378,7 +381,13 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
           {monthSummary.refundedCount > 0 && (
             <button
               type="button"
-              onClick={() => setOnlyRefunded((v) => !v)}
+              onClick={() =>
+                setOnlyRefunded((v) => {
+                  const next = !v;
+                  if (next) setOnlyNeedsReview(false);
+                  return next;
+                })
+              }
               className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold shrink-0 transition-colors cursor-pointer ${
                 onlyRefunded
                   ? 'bg-teal-600 text-white'
@@ -548,11 +557,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                 {group.items.map((tx) => {
                   const cat = categoryMap.get(tx.categoryId);
                   const missingDetail = isUnclearBill(tx);
-                  const isUncertain =
-                    !tx.isRefunded &&
-                    !missingDetail &&
-                    (tx.matchReason === 'fallback' ||
-                      tx.categoryId === 'other_expense');
+                  const isUncertain = !missingDetail && isPendingReviewBill(tx);
 
                   return (
                     <button

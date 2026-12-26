@@ -1,6 +1,10 @@
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { Category, Transaction } from '../types/ledger';
-import { ExtractedOrder, extractOrdersFromText } from './orderMatcher';
+import {
+  ExtractedOrder,
+  REFUNDED_ORDER_STATUS_RE,
+  extractOrdersFromText,
+} from './orderMatcher';
 
 export type VisionPresetId =
   | 'zhipu'
@@ -35,6 +39,15 @@ export interface VisionExtractResult {
   warnings: string[];
   aborted: boolean;
   processedFrames: number;
+  skippedDuplicateFrames?: number;
+  /** 视觉 AI 自动识别并忽略的已退款/交易关闭订单数 */
+  ignoredRefundCount?: number;
+}
+
+export interface VisionTargetHint {
+  amount: number;
+  date: string;
+  merchant?: string;
 }
 
 export interface VisionPreset {
@@ -651,34 +664,77 @@ export async function testVisionAIConnection(config: VisionAIConfig): Promise<st
 }
 
 /**
- * 浏览器端压缩截图为清晰度高、体积小的 JPEG DataURL（通过 ObjectURL + 及时回收 canvas 显存降低峰值内存）
+ * 浏览器端高清预处理截图：
+ * - 普通手机截图：保持高清宽度（<=1280px），JPEG 0.90 清晰压缩
+ * - 超长滚动截图（如拼多多/淘宝长图，高 > 2200px）：自动按 1600px 分段 + 240px 重叠区切片，
+ *   彻底解决长图被整体压糊、小字看不清以及订单卡片被腰斩的问题！
  */
-async function compressImageToDataUrl(file: File, maxDimension = 1440): Promise<string> {
+async function prepareImageSlicesForVision(
+  file: File,
+  maxWidth = 1280
+): Promise<Array<{ dataUrl: string; sliceLabel: string }>> {
   const objectUrl = URL.createObjectURL(file);
   try {
-    return await new Promise<string>((resolve, reject) => {
+    return await new Promise<Array<{ dataUrl: string; sliceLabel: string }>>((resolve, reject) => {
       const img = new Image();
       img.onerror = () => reject(new Error('图片格式不支持或文件损坏'));
       img.onload = () => {
-        const scale = Math.min(1, maxDimension / Math.max(img.width, img.height));
-        const width = Math.max(1, Math.round(img.width * scale));
-        const height = Math.max(1, Math.round(img.height * scale));
+        const scale = Math.min(1, maxWidth / Math.max(1, img.width));
+        const targetW = Math.max(1, Math.round(img.width * scale));
+        const targetH = Math.max(1, Math.round(img.height * scale));
+
+        const slices: Array<{ dataUrl: string; sliceLabel: string }> = [];
         const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
         try {
-          if (!ctx) {
-            reject(new Error('浏览器画布不可用'));
-            return;
+          if (targetH <= 2200) {
+            canvas.width = targetW;
+            canvas.height = targetH;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) {
+              reject(new Error('浏览器画布不可用'));
+              return;
+            }
+            ctx.imageSmoothingEnabled = true;
+            ctx.imageSmoothingQuality = 'high';
+            ctx.fillStyle = '#FFFFFF';
+            ctx.fillRect(0, 0, targetW, targetH);
+            ctx.drawImage(img, 0, 0, targetW, targetH);
+            slices.push({
+              dataUrl: canvas.toDataURL('image/jpeg', 0.9),
+              sliceLabel: file.name,
+            });
+          } else {
+            // 超长截图自动高清切片（每段 1600px，重叠 240px 防止订单被切断，最多 8 段）
+            const sliceH = 1600;
+            const overlap = 240;
+            const step = sliceH - overlap;
+            const maxSlices = 8;
+            let yDst = 0;
+            let idx = 0;
+            while (yDst < targetH && idx < maxSlices) {
+              const curDstH = Math.min(sliceH, targetH - yDst);
+              const srcY = yDst / scale;
+              const srcH = curDstH / scale;
+              canvas.width = targetW;
+              canvas.height = curDstH;
+              const ctx = canvas.getContext('2d');
+              if (!ctx) break;
+              ctx.imageSmoothingEnabled = true;
+              ctx.imageSmoothingQuality = 'high';
+              ctx.fillStyle = '#FFFFFF';
+              ctx.fillRect(0, 0, targetW, curDstH);
+              ctx.drawImage(img, 0, srcY, img.width, srcH, 0, 0, targetW, curDstH);
+              idx++;
+              slices.push({
+                dataUrl: canvas.toDataURL('image/jpeg', 0.9),
+                sliceLabel: `${file.name} (第${idx}段)`,
+              });
+              if (yDst + curDstH >= targetH) break;
+              yDst += step;
+            }
           }
-          ctx.fillStyle = '#FFFFFF';
-          ctx.fillRect(0, 0, width, height);
-          ctx.drawImage(img, 0, 0, width, height);
-          const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
-          resolve(dataUrl);
+          resolve(slices);
         } finally {
-          // 显式释放移动端 WebView / iOS Safari 的 canvas 显存
           canvas.width = 0;
           canvas.height = 0;
         }
@@ -690,7 +746,10 @@ async function compressImageToDataUrl(file: File, maxDimension = 1440): Promise<
   }
 }
 
-function parseJsonOrdersFromAIContent(content: string, fileName: string): ExtractedOrder[] {
+export function parseJsonOrdersFromAIContent(
+  content: string,
+  fileName: string
+): { orders: ExtractedOrder[]; ignoredRefundCount: number } {
   const cleaned = content
     .replace(/```json\s*/gi, '')
     .replace(/```\s*/g, '')
@@ -706,7 +765,7 @@ function parseJsonOrdersFromAIContent(content: string, fileName: string): Extrac
     parsed = JSON.parse(candidate);
   } catch {
     // 容错回退：若模型某帧未严格按 JSON 返回，尝试用本地文本提取器兜底解析而不崩溃
-    return extractOrdersFromText(cleaned, fileName);
+    return { orders: extractOrdersFromText(cleaned, fileName), ignoredRefundCount: 0 };
   }
 
   const list = Array.isArray(parsed)
@@ -716,9 +775,13 @@ function parseJsonOrdersFromAIContent(content: string, fileName: string): Extrac
     : [];
 
   const results: ExtractedOrder[] = [];
+  let ignoredRefundCount = 0;
+
   for (let i = 0; i < list.length; i++) {
     const item = list[i] as Record<string, unknown>;
     if (!item || typeof item !== 'object') continue;
+
+    const statusStr = String(item.status || item.orderStatus || '').trim();
     const productName = String(item.productName || item.product || item.title || '').trim();
     const rawAmt = String(item.amount ?? item.price ?? '').replace(/[¥￥,\s]/g, '');
     const amount = Math.round(Math.abs(Number.parseFloat(rawAmt) || 0) * 100) / 100;
@@ -727,6 +790,18 @@ function parseJsonOrdersFromAIContent(content: string, fileName: string): Extrac
       item.orderDate && /^\d{4}-\d{2}-\d{2}$/.test(String(item.orderDate))
         ? String(item.orderDate)
         : undefined;
+
+    // 自动忽略视觉 AI 标注为已退款/交易关闭/已取消的订单，不计入消费
+    const isMarkedRefunded =
+      item.isRefunded === true ||
+      String(item.isRefunded).toLowerCase() === 'true' ||
+      REFUNDED_ORDER_STATUS_RE.test(statusStr) ||
+      REFUNDED_ORDER_STATUS_RE.test(productName);
+
+    if (isMarkedRefunded) {
+      ignoredRefundCount++;
+      continue;
+    }
 
     if (productName && amount > 0) {
       results.push({
@@ -739,22 +814,53 @@ function parseJsonOrdersFromAIContent(content: string, fileName: string): Extrac
       });
     }
   }
-  return results;
+  return { orders: results, ignoredRefundCount };
 }
 
-const VISION_SYSTEM_PROMPT = `你是一个精准的中国电商（拼多多、淘宝、京东、抖音）手机订单截图信息提取助手。
-请提取截图中所有可见订单的商品信息，严格返回纯 JSON 数组（不要任何额外解释文字或 Markdown 注释）。
-数组中每个对象包含以下字段：
-- productName: string（完整具体的商品名称，尽量保留品类关键词如外套、打底袜、坚果、洗发水、手机壳等，不要包含“交易成功/申请售后/先用后付”等按钮字样）
-- shopName: string（店铺名，看不清可填空字符串）
-- amount: number（该笔订单的实际支付金额/实付金额，纯数字，保留最多两位小数；注意不要把划掉的原价或优惠金额当成实付）
-- orderDate: string（下单或付款日期，格式 YYYY-MM-DD，如果截图中没显示日期则填空字符串 ""）
+const VISION_SYSTEM_PROMPT = `你是一个精通中国主流电商（拼多多、淘宝、天猫、京东、抖音商城、美团）手机订单截图与录屏画面的高精度信息提取专家。
+请提取画面中所有【正常成交且未退款】订单的商品信息，严格返回纯 JSON 数组（不要任何额外解释文字或 Markdown 注释）。
+核心提取规则：
+1. productName: string（完整具体的商品名称，务必保留核心品类词如外套、纯棉男袜、魔芋爽、洗发水、手机壳、猫粮等；合并下单的多件商品可用「+」拼接；剔除“交易成功/申请售后/再次购买/先用后付/0元下单”等界面按钮词）
+2. shopName: string（店铺名，看不清可填空字符串 ""）
+3. amount: number（该笔订单的实际支付金额/实付款/待付款，纯数字最多两位小数；特别注意：拼多多「先用后付/0元下单」订单请提取旁边的真实商品实付金额，绝不要填 0；也不要把划掉的原价或单件价当成订单实付总价）
+4. orderDate: string（下单或付款日期，格式 YYYY-MM-DD；如果画面只写了「12月24日」可按当前年份补全；若完全无日期则填空字符串 ""）
+5. status: string（订单状态文字，如「交易成功」「已签收」「退款成功」「已退款」「交易关闭」等）
+6. isRefunded: boolean（极其重要！请仔细检查每笔订单右上角或底部的状态文字：如果显示「退款成功」「已退款」「全额退款」「退货退款」「仅退款」「退款中」「售后完成」「交易关闭」「已取消」「拼单失败」，必须将 isRefunded 设为 true 或直接跳过不输出！注意：不要把商品下面的服务保障标签「极速退款」「退货包运费」误判成已退款）
 
-如果截图中没有任何订单，返回空数组 []。`;
+如果画面中没有任何有效未退款订单（如纯桌面/过渡动画/全部为已退款订单），返回空数组 []。`;
 
 /**
- * 流式逐帧处理录屏视频：每次只保留 1 帧在内存中（抽 1 帧 -> 回调识别 -> 立即覆盖释放），
- * 相比全量预抽帧可降低 80%+ 移动端内存峰值，彻底防止手机浏览器/WebView 闪退！
+ * 提取 32x32 灰度指纹并计算两帧平均像素差异，用于自动跳过录屏中的静止重复画面（省 30%-50% 请求与耗时）
+ */
+function computeThumbnailGray(
+  sourceCanvas: HTMLCanvasElement,
+  thumbCanvas: HTMLCanvasElement
+): Uint8Array | null {
+  const tctx = thumbCanvas.getContext('2d', { willReadFrequently: true });
+  if (!tctx) return null;
+  tctx.drawImage(sourceCanvas, 0, 0, thumbCanvas.width, thumbCanvas.height);
+  const { data } = tctx.getImageData(0, 0, thumbCanvas.width, thumbCanvas.height);
+  const gray = new Uint8Array(thumbCanvas.width * thumbCanvas.height);
+  for (let i = 0, j = 0; i < data.length; i += 4, j++) {
+    gray[j] = (data[i] * 77 + data[i + 1] * 150 + data[i + 2] * 29) >> 8;
+  }
+  return gray;
+}
+
+function calcMeanAbsDiff(a: Uint8Array, b: Uint8Array): number {
+  const len = Math.min(a.length, b.length);
+  if (len === 0) return 255;
+  let sum = 0;
+  for (let i = 0; i < len; i++) {
+    sum += Math.abs(a[i] - b[i]);
+  }
+  return sum / len;
+}
+
+/**
+ * 流式逐帧处理录屏视频：
+ * - 每次只保留 1 帧在内存中（低内存峰值，不闪退）
+ * - 智能画面变化检测：自动跳过手指停顿/静止的重复帧，只把发生滚动变化的高清关键帧送给视觉 AI！
  */
 async function streamVideoFrames(
   file: File,
@@ -763,9 +869,10 @@ async function streamVideoFrames(
     signal?: AbortSignal;
     maxFrames?: number;
     maxDimension?: number;
+    onSkipDuplicate?: (skippedCount: number, index: number, total: number) => void;
   } = {}
-): Promise<void> {
-  const { signal, maxFrames = 14, maxDimension = 1280 } = options;
+): Promise<{ skippedDuplicateFrames: number }> {
+  const { signal, maxFrames = 22, maxDimension = 1440, onSkipDuplicate } = options;
   const objectUrl = URL.createObjectURL(file);
   const video = document.createElement('video');
   video.muted = true;
@@ -807,6 +914,11 @@ async function streamVideoFrames(
     });
 
   const canvas = document.createElement('canvas');
+  const thumbCanvas = document.createElement('canvas');
+  thumbCanvas.width = 32;
+  thumbCanvas.height = 32;
+  let skippedDuplicateFrames = 0;
+
   try {
     await waitForEvent(video, 'loadedmetadata');
     const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
@@ -814,7 +926,7 @@ async function streamVideoFrames(
       throw new Error('无法读取视频画面或时长，请确认录屏文件未损坏');
     }
 
-    const targetInterval = duration <= 4 ? 1.0 : Math.max(1.2, duration / maxFrames);
+    const targetInterval = duration <= 4 ? 0.8 : Math.max(0.9, duration / maxFrames);
     const timestamps: number[] = [];
     for (let t = Math.min(0.2, duration * 0.05); t < duration - 0.1; t += targetInterval) {
       timestamps.push(Number(t.toFixed(2)));
@@ -833,6 +945,10 @@ async function streamVideoFrames(
     if (!ctx) {
       throw new Error('浏览器不支持画面抽帧');
     }
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+
+    let prevSentThumb: Uint8Array | null = null;
 
     for (let i = 0; i < timestamps.length; i++) {
       if (signal?.aborted) {
@@ -844,7 +960,17 @@ async function streamVideoFrames(
       ctx.fillStyle = '#FFFFFF';
       ctx.fillRect(0, 0, width, height);
       ctx.drawImage(video, 0, 0, width, height);
-      const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+
+      // 静止/重复画面自动跳过（首帧必发；后续帧与上一已发帧差异 < 5.5 说明画面未滚动）
+      const curThumb = computeThumbnailGray(canvas, thumbCanvas);
+      if (prevSentThumb && curThumb && calcMeanAbsDiff(prevSentThumb, curThumb) < 5.5) {
+        skippedDuplicateFrames++;
+        onSkipDuplicate?.(skippedDuplicateFrames, i, timestamps.length);
+        continue;
+      }
+      prevSentThumb = curThumb;
+
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.88);
       await onFrame({
         dataUrl,
         label: `${file.name} (${t.toFixed(1)}s)`,
@@ -852,9 +978,12 @@ async function streamVideoFrames(
         total: timestamps.length,
       });
     }
+    return { skippedDuplicateFrames };
   } finally {
     canvas.width = 0;
     canvas.height = 0;
+    thumbCanvas.width = 0;
+    thumbCanvas.height = 0;
     video.removeAttribute('src');
     video.load();
     URL.revokeObjectURL(objectUrl);
@@ -921,6 +1050,19 @@ function isTextOnlyModel(config: VisionAIConfig): boolean {
   return m === 'deepseek-v4-pro' || m === 'deepseek-chat' || m === 'deepseek-reasoner';
 }
 
+function buildVisionUserPrompt(targetHints?: VisionTargetHint[]): string {
+  const base =
+    '请提取这张电商订单截图/录屏画面中的所有【正常未退款】订单（商品名称、店铺名、实付金额、日期、订单状态），若某笔订单显示已退款/退款成功/交易关闭/已取消请直接忽略或标记 isRefunded: true，严格按 JSON 数组输出。';
+  if (!targetHints || targetHints.length === 0) {
+    return base;
+  }
+  const summary = targetHints
+    .slice(0, 18)
+    .map((h) => `¥${h.amount.toFixed(2)}(${h.date})`)
+    .join('、');
+  return `${base}\n\n【重点核对线索】用户待补全的账单金额与日期包含：${summary}。请特别留意画面中是否出现这些实付金额对应的商品名称（同时仍需提取画面中其他清晰可见且未退款的订单）。`;
+}
+
 async function recognizeSingleFrameWithVisionAI(
   dataUrl: string,
   label: string,
@@ -929,8 +1071,9 @@ async function recognizeSingleFrameWithVisionAI(
     signal?: AbortSignal;
     onProgress?: (msg: string) => void;
     progressPrefix: string;
+    targetHints?: VisionTargetHint[];
   }
-): Promise<ExtractedOrder[]> {
+): Promise<{ orders: ExtractedOrder[]; ignoredRefundCount: number }> {
   options.onProgress?.(options.progressPrefix);
 
   const effectiveModel = normalizeModelForProvider(config.presetId, config.endpoint, config.model);
@@ -953,7 +1096,7 @@ async function recognizeSingleFrameWithVisionAI(
           content: [
             {
               type: 'text',
-              text: '请提取这张拼多多/电商订单截图中的所有订单商品名称、店铺名、实付金额与日期，严格按 JSON 数组输出。',
+              text: buildVisionUserPrompt(options.targetHints),
             },
             {
               type: 'image_url',
@@ -1014,7 +1157,11 @@ export async function extractOrdersWithVisionAI(
   files: File[],
   config: VisionAIConfig,
   onProgress?: (msg: string) => void,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  extraOptions?: {
+    targetHints?: VisionTargetHint[];
+    onPartialOrders?: (orders: ExtractedOrder[]) => void;
+  }
 ): Promise<VisionExtractResult> {
   if (!config.apiKey.trim()) {
     throw new Error('请先填写视觉 AI 的 API Key');
@@ -1022,6 +1169,9 @@ export async function extractOrdersWithVisionAI(
   if (!config.endpoint.trim() || !config.model.trim()) {
     throw new Error('请完善视觉 AI 的接口地址与模型名称');
   }
+
+  const targetHints = extraOptions?.targetHints;
+  const onPartialOrders = extraOptions?.onPartialOrders;
 
   // 纯文本模型（如 deepseek-chat / deepseek-v4-pro）：先本地流式 OCR 抽字，再由大模型精准解析
   if (isTextOnlyModel(config)) {
@@ -1077,17 +1227,21 @@ export async function extractOrdersWithVisionAI(
     });
 
     const textContent = String(payload.choices?.[0]?.message?.content || '');
+    const parsedTextOrders = parseJsonOrdersFromAIContent(textContent, config.model);
     return {
-      orders: deduplicateExtractedOrders(parseJsonOrdersFromAIContent(textContent, config.model)),
+      orders: deduplicateExtractedOrders(parsedTextOrders.orders),
       warnings: [],
       aborted: false,
       processedFrames: files.length,
+      ignoredRefundCount: parsedTextOrders.ignoredRefundCount,
     };
   }
 
   const allOrders: ExtractedOrder[] = [];
   const warnings: string[] = [];
   let processedFrames = 0;
+  let skippedDuplicateFrames = 0;
+  let ignoredRefundCount = 0;
   let aborted = false;
 
   for (let fileIdx = 0; fileIdx < files.length; fileIdx++) {
@@ -1101,16 +1255,21 @@ export async function extractOrdersWithVisionAI(
 
     if (isVideoFile(file)) {
       try {
-        await streamVideoFrames(
+        const videoStats = await streamVideoFrames(
           file,
           async ({ dataUrl, label, index, total }) => {
             try {
-              const frameOrders = await recognizeSingleFrameWithVisionAI(dataUrl, label, config, {
+              const frameRes = await recognizeSingleFrameWithVisionAI(dataUrl, label, config, {
                 signal,
                 onProgress,
-                progressPrefix: `${filePrefix}正在用视觉 AI 识别第 ${index + 1}/${total} 帧...`,
+                targetHints,
+                progressPrefix: `${filePrefix}正在高清识别关键帧 (${index + 1}/${total})...`,
               });
-              allOrders.push(...frameOrders);
+              ignoredRefundCount += frameRes.ignoredRefundCount;
+              if (frameRes.orders.length > 0) {
+                allOrders.push(...frameRes.orders);
+                onPartialOrders?.(deduplicateExtractedOrders(allOrders));
+              }
               processedFrames++;
             } catch (err) {
               if (err instanceof DOMException && err.name === 'AbortError') {
@@ -1124,8 +1283,14 @@ export async function extractOrdersWithVisionAI(
               warnings.push(`第 ${index + 1} 帧跳过：${msg}`);
             }
           },
-          { signal }
+          {
+            signal,
+            onSkipDuplicate: (skipped, idx, total) => {
+              onProgress?.(`${filePrefix}扫描进度 ${idx + 1}/${total}（已自动跳过 ${skipped} 帧静止重复画面）...`);
+            },
+          }
         );
+        skippedDuplicateFrames += videoStats.skippedDuplicateFrames;
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') {
           aborted = true;
@@ -1139,15 +1304,34 @@ export async function extractOrdersWithVisionAI(
       }
     } else {
       try {
-        onProgress?.(`${filePrefix}正在压缩并识别第 ${fileIdx + 1}/${files.length} 张截图...`);
-        const dataUrl = await compressImageToDataUrl(file);
-        const imgOrders = await recognizeSingleFrameWithVisionAI(dataUrl, file.name, config, {
-          signal,
-          onProgress,
-          progressPrefix: `${filePrefix}正在用视觉 AI 识别第 ${fileIdx + 1}/${files.length} 张截图...`,
-        });
-        allOrders.push(...imgOrders);
-        processedFrames++;
+        onProgress?.(`${filePrefix}正在高清预处理第 ${fileIdx + 1}/${files.length} 张截图...`);
+        const slices = await prepareImageSlicesForVision(file);
+        for (let sIdx = 0; sIdx < slices.length; sIdx++) {
+          if (signal?.aborted) {
+            aborted = true;
+            break;
+          }
+          const slice = slices[sIdx];
+          const sliceHint =
+            slices.length > 1 ? `（长图切片 ${sIdx + 1}/${slices.length}）` : '';
+          const imgRes = await recognizeSingleFrameWithVisionAI(
+            slice.dataUrl,
+            slice.sliceLabel,
+            config,
+            {
+              signal,
+              onProgress,
+              targetHints,
+              progressPrefix: `${filePrefix}正在用视觉 AI 识别第 ${fileIdx + 1}/${files.length} 张截图${sliceHint}...`,
+            }
+          );
+          ignoredRefundCount += imgRes.ignoredRefundCount;
+          if (imgRes.orders.length > 0) {
+            allOrders.push(...imgRes.orders);
+            onPartialOrders?.(deduplicateExtractedOrders(allOrders));
+          }
+          processedFrames++;
+        }
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') {
           aborted = true;
@@ -1167,6 +1351,8 @@ export async function extractOrdersWithVisionAI(
     warnings,
     aborted,
     processedFrames,
+    skippedDuplicateFrames,
+    ignoredRefundCount,
   };
 }
 

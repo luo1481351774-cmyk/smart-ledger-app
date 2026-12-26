@@ -129,16 +129,18 @@ export const OrderEnrichSheet: React.FC<OrderEnrichSheetProps> = ({
 
   const runMatching = (orders: ExtractedOrder[]) => {
     if (orders.length === 0) {
-      setErrorMsg('未识别到包含商品名称和实付金额的订单，请确认截图清晰包含商品标题与实付价。');
+      setErrorMsg('未识别到有效商品名称，请粘贴商品名称（如：纯棉男袜、每日坚果）或上传清晰订单截图。');
       return;
     }
-    const matched = matchOrdersToTransactions(orders, transactions, customRules, categories);
+    const matched = matchOrdersToTransactions(orders, transactions, customRules, categories, {
+      focusTransactionId,
+    });
     setMatches(matched);
     const hitCount = matched.filter((m) => m.matchedTransactionId !== null).length;
     onNotify(
       hitCount > 0
-        ? `识别出 ${orders.length} 笔订单，已自动对齐 ${hitCount} 笔缺明细账单`
-        : `识别出 ${orders.length} 笔订单，但暂未找到同金额账单（可手动选择对应账单）`
+        ? `识别出 ${orders.length} 笔商品，已自动对齐 ${hitCount} 笔账单`
+        : `已识别 ${orders.length} 笔商品并自动推荐分类，请在下方选择对应账单即可写入`
     );
   };
 
@@ -164,23 +166,64 @@ export const OrderEnrichSheet: React.FC<OrderEnrichSheetProps> = ({
 
     try {
       if (engine === 'ai') {
+        // 把当前待补全账单的金额与日期线索喂给视觉 AI，大幅提升拼多多/淘宝订单对齐命中率
+        const targetHints = unclearBills.slice(0, 18).map((b) => ({
+          amount: b.amount,
+          date: b.date,
+          merchant: b.merchant,
+        }));
         const result = await extractOrdersWithVisionAI(
           fileArr,
           visionConfig,
           setProgressText,
-          controller.signal
+          controller.signal,
+          {
+            targetHints,
+            onPartialOrders: (partialOrders) => {
+              // 边识别边实时刷新对齐结果，长图或长录屏无需等全部结束才能看到进展
+              if (partialOrders.length > 0) {
+                const liveMatched = matchOrdersToTransactions(
+                  partialOrders,
+                  transactions,
+                  customRules,
+                  categories
+                );
+                setMatches(liveMatched);
+              }
+            },
+          }
         );
+        const noticeParts: string[] = [];
         if (result.aborted) {
-          setPartialNotice(
+          noticeParts.push(
             result.orders.length > 0
               ? `已手动停止，保留了前面识别出的 ${result.orders.length} 笔订单`
               : '已停止识别'
           );
         } else if (result.warnings.length > 0) {
-          setPartialNotice(`部分画面跳过（${result.warnings.length} 条）：${result.warnings[0]}`);
+          noticeParts.push(`部分画面跳过（${result.warnings.length} 条）：${result.warnings[0]}`);
         }
-        if (result.orders.length > 0 || !result.aborted) {
+        if (result.ignoredRefundCount && result.ignoredRefundCount > 0) {
+          noticeParts.push(
+            `已自动忽略 ${result.ignoredRefundCount} 笔已退款/交易关闭订单（不计入消费）`
+          );
+        }
+        if (result.skippedDuplicateFrames && result.skippedDuplicateFrames > 0) {
+          noticeParts.push(`跳过 ${result.skippedDuplicateFrames} 帧静止重复画面`);
+        }
+        if (noticeParts.length > 0) {
+          setPartialNotice(noticeParts.join('；'));
+        }
+
+        if (result.orders.length > 0) {
           runMatching(result.orders);
+        } else if (!result.aborted) {
+          if (result.ignoredRefundCount && result.ignoredRefundCount > 0) {
+            setMatches([]);
+            onNotify(`已自动忽略 ${result.ignoredRefundCount} 笔退款/关闭订单，无有效新增消费`);
+          } else {
+            runMatching(result.orders);
+          }
         }
       } else {
         const { orders, rawText, aborted } = await extractOrdersWithLocalOCR(
@@ -459,12 +502,12 @@ export const OrderEnrichSheet: React.FC<OrderEnrichSheetProps> = ({
             </div>
           )}
 
-          {/* 模式二：粘贴订单文字（或手机相册提取文字） */}
+          {/* 模式二：粘贴订单文字（只需商品名字，不用写价格！） */}
           {mode === 'paste' && (
             <div className="space-y-2.5">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-medium text-slate-600 dark:text-slate-300">
-                  粘贴拼多多订单文字（或手机相册长按截图提取的文字）
+                  直接粘贴商品/订单名字即可（不用写价格）
                 </span>
                 <button
                   type="button"
@@ -475,10 +518,10 @@ export const OrderEnrichSheet: React.FC<OrderEnrichSheetProps> = ({
                 </button>
               </div>
               <textarea
-                rows={5}
+                rows={4}
                 value={pasteText}
                 onChange={(e) => setPasteText(e.target.value)}
-                placeholder={'示例格式：\n冬季加绒打底袜女秋冬穿搭显瘦\n先用后付 实付¥68.90\n\n或直接简写：\n每日坚果零食大礼包 29.90'}
+                placeholder={'直接输入或粘贴商品名字（每行一个，不用写价格）：\n冬季加绒打底袜女秋冬穿搭显瘦\n每日坚果零食大礼包\n\n（如果带上价格如 68.90，还会按金额自动匹配账单）'}
                 className="w-full rounded-2xl bg-slate-50 dark:bg-white/[0.04] border border-slate-200/80 dark:border-white/[0.08] p-3 text-xs text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-violet-400"
               />
               <button
@@ -486,7 +529,7 @@ export const OrderEnrichSheet: React.FC<OrderEnrichSheetProps> = ({
                 onClick={() => handleParsePastedText()}
                 className="w-full h-10 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-950 text-xs font-semibold cursor-pointer"
               >
-                解析文字并自动匹配账单
+                智能识别分类并匹配账单
               </button>
             </div>
           )}
@@ -557,7 +600,9 @@ export const OrderEnrichSheet: React.FC<OrderEnrichSheetProps> = ({
                             {item.order.productName}
                           </div>
                           <span className="text-xs font-bold tabular-nums text-slate-900 dark:text-white shrink-0">
-                            ¥{formatCompactNumber(item.order.amount)}
+                            {item.order.amount > 0
+                              ? `¥${formatCompactNumber(item.order.amount)}`
+                              : '未填价格'}
                           </span>
                         </div>
                         {item.order.shopName && (
@@ -569,50 +614,69 @@ export const OrderEnrichSheet: React.FC<OrderEnrichSheetProps> = ({
                       </div>
                     </div>
 
-                    {/* 对齐到的原微信账单 + 新分类（支持同金额多笔或未匹配时手动指定账单） */}
+                    {/* 对齐到的原微信/支付宝账单 + 新分类（始终保持下拉可重新切换或取消绑定，选错日期随时可改） */}
                     {matchedTx ? (
                       <div className="pl-6 space-y-2">
-                        <div className="flex items-center gap-1.5 text-[11px] bg-slate-50 dark:bg-white/[0.04] rounded-xl px-2.5 py-1.5">
-                          <span className="text-slate-400 shrink-0">匹配账单：</span>
-                          {item.candidateTransactionIds.length > 1 ? (
-                            <select
-                              value={item.matchedTransactionId || ''}
-                              onChange={(e) => {
-                                const nextId = e.target.value || null;
-                                setMatches((prev) =>
-                                  prev.map((m, i) =>
-                                    i === idx
-                                      ? { ...m, matchedTransactionId: nextId, selected: Boolean(nextId) }
-                                      : m
-                                  )
-                                );
-                              }}
-                              className="flex-1 min-w-0 bg-transparent text-[11px] font-medium text-slate-700 dark:text-slate-200 focus:outline-none"
-                            >
-                              {item.candidateTransactionIds.map((cid) => {
-                                const cTx = txMap.get(cid);
-                                if (!cTx) return null;
-                                return (
-                                  <option key={cid} value={cid}>
-                                    {cTx.date.slice(5)} {cTx.merchant || cTx.title} (¥{formatCompactNumber(cTx.amount)})
-                                  </option>
-                                );
-                              })}
-                            </select>
-                          ) : (
-                            <span className="text-slate-700 dark:text-slate-200 truncate">
-                              {matchedTx.date.slice(5)} {matchedTx.merchant || matchedTx.title}
-                            </span>
-                          )}
-                        </div>
+                        {(() => {
+                          const optionIds = Array.from(
+                            new Set([
+                              matchedTx.id,
+                              ...item.candidateTransactionIds,
+                              ...unclearBills.map((u) => u.id),
+                            ])
+                          );
+                          return (
+                            <div className="flex items-center gap-1.5 text-[11px] bg-slate-50 dark:bg-white/[0.04] border border-slate-200/70 dark:border-white/[0.08] rounded-xl px-2.5 py-1.5">
+                              <span className="text-slate-400 shrink-0">匹配账单：</span>
+                              <select
+                                value={item.matchedTransactionId || ''}
+                                onChange={(e) => {
+                                  const nextId = e.target.value || null;
+                                  setMatches((prev) =>
+                                    prev.map((m, i) =>
+                                      i === idx
+                                        ? {
+                                            ...m,
+                                            matchedTransactionId: nextId,
+                                            selected: Boolean(nextId),
+                                          }
+                                        : m
+                                    )
+                                  );
+                                }}
+                                className="flex-1 min-w-0 bg-transparent text-[11px] font-medium text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer"
+                              >
+                                <option value="">暂不匹配（取消绑定）</option>
+                                {optionIds.map((cid) => {
+                                  const cTx = txMap.get(cid);
+                                  if (!cTx) return null;
+                                  return (
+                                    <option key={cid} value={cid}>
+                                      {cTx.date} {cTx.merchant || cTx.title} (¥{formatCompactNumber(cTx.amount)})
+                                    </option>
+                                  );
+                                })}
+                              </select>
+                            </div>
+                          );
+                        })()}
 
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
-                            <span>缺明细</span>
-                            <ArrowRight className="w-3 h-3" />
-                            <span className="font-semibold text-emerald-600 dark:text-emerald-400">
-                              自动重分类
-                            </span>
+                            {item.matchBasis === 'name_and_amount' ? (
+                              <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 text-[10px] font-semibold">
+                                店名+金额双重确认
+                              </span>
+                            ) : item.matchBasis === 'ecommerce_bnpl_date' ? (
+                              <span className="px-1.5 py-0.5 rounded-md bg-violet-500/12 text-violet-700 dark:text-violet-300 text-[10px] font-semibold">
+                                先用后付·金额+日期对齐
+                              </span>
+                            ) : (
+                              <>
+                                <span>已手动绑定</span>
+                                <ArrowRight className="w-3 h-3" />
+                              </>
+                            )}
                           </div>
 
                           <div className="flex items-center gap-1.5">
@@ -648,7 +712,9 @@ export const OrderEnrichSheet: React.FC<OrderEnrichSheetProps> = ({
                     ) : (
                       <div className="pl-6 space-y-1.5">
                         <div className="text-[11px] text-slate-400">
-                          未自动找到金额为 ¥{formatCompactNumber(item.order.amount)} 的记录
+                          {item.order.amount > 0
+                            ? `未找到店名与金额（¥${formatCompactNumber(item.order.amount)}）同时吻合的账单，已防止误绑，可手动指定：`
+                            : `已自动推荐分类「${nextCat?.name || '其他'}」，请选择要补全的待确认账单：`}
                         </div>
                         {unclearBills.length > 0 && (
                           <select
@@ -669,7 +735,7 @@ export const OrderEnrichSheet: React.FC<OrderEnrichSheetProps> = ({
                             <option value="">可手动绑定到某笔待确认账单...</option>
                             {unclearBills.map((uTx) => (
                               <option key={uTx.id} value={uTx.id}>
-                                {uTx.date.slice(5)} {uTx.merchant || uTx.title} · ¥{formatCompactNumber(uTx.amount)}
+                                {uTx.date} {uTx.merchant || uTx.title} · ¥{formatCompactNumber(uTx.amount)}
                               </option>
                             ))}
                           </select>

@@ -95,7 +95,8 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
 
   if (!transaction) return null;
 
-  const categoryChanged = categoryId !== transaction.categoryId;
+  const categoryChanged = categoryId !== transaction.categoryId || type !== transaction.type;
+  const wasPending = isPendingReviewBill(transaction);
   const activeCat = typedCategories.find((c) => c.id === categoryId) || typedCategories[0];
 
   const handleToggleRefunded = (checked: boolean) => {
@@ -112,8 +113,9 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
   };
 
   const handleSave = () => {
-    const parsedAmount = Math.round(Math.abs(Number.parseFloat(amount) || 0) * 100) / 100;
-    if (!isRefunded && parsedAmount <= 0) return;
+    const rawParsed = Math.round(Math.abs(Number.parseFloat(amount) || 0) * 100) / 100;
+    const parsedAmount = rawParsed > 0 ? rawParsed : transaction.amount;
+    if (!isRefunded && parsedAmount < 0) return;
 
     const validDate = /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : transaction.date;
     const [y, m, d] = validDate.split('-').map(Number);
@@ -129,8 +131,9 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
       note: note.trim() || undefined,
       date: validDate,
       timestamp,
-      matchReason: categoryChanged ? 'manual' : transaction.matchReason,
-      needsDetail: isRefunded ? false : categoryChanged ? false : transaction.needsDetail,
+      // 待确认账单一旦点击保存（即便用户确认它就是「其他」），一律标记为已手动确认并清除缺明细态
+      matchReason: categoryChanged || wasPending ? 'manual' : transaction.matchReason,
+      needsDetail: isRefunded || categoryChanged || wasPending ? false : transaction.needsDetail,
       isRefunded,
       originalAmount: isRefunded ? originalAmount ?? transaction.originalAmount : undefined,
       refundedAmount: isRefunded ? originalAmount ?? transaction.refundedAmount : undefined,
@@ -458,10 +461,16 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
           <button
             type="button"
             onClick={handleSave}
-            className="flex-1 h-11 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-950 font-semibold text-sm flex items-center justify-center gap-1.5 active:scale-[0.98] transition-transform cursor-pointer"
+            className={`flex-1 h-11 rounded-xl font-semibold text-sm flex items-center justify-center gap-1.5 active:scale-[0.98] transition-transform cursor-pointer ${
+              wasPending
+                ? 'bg-indigo-600 hover:bg-indigo-700 text-white'
+                : 'bg-slate-900 dark:bg-white text-white dark:text-slate-950'
+            }`}
           >
             <Check className="w-4 h-4" strokeWidth={2.5} />
-            <span>保存修改</span>
+            <span>
+              {wasPending ? `确认归类为「${activeCat?.name || '其他'}」` : '保存修改'}
+            </span>
           </button>
         </div>
       </div>

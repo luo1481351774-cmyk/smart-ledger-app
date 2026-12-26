@@ -19,7 +19,7 @@ const STORAGE_KEYS = {
   importHistory: 'smart_ledger_import_history_v1',
 } as const;
 
-const CURRENT_CATEGORIES_SCHEMA_VERSION = 2;
+const CURRENT_CATEGORIES_SCHEMA_VERSION = 4;
 
 // 超过 ~1.8MB 或 2500 笔账单时仅写 IndexedDB，彻底跳过主线程 JSON.stringify，
 // 避免撞上移动端 localStorage 5MB 配额或造成大账单保存卡顿
