@@ -12,6 +12,7 @@ import {
   Loader2,
   Monitor,
   Moon,
+  Pencil,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -60,12 +61,14 @@ interface ManageViewProps {
   onRefreshVisionUsage: () => void;
   onResetVisionUsage: () => void;
   onAddRule: (keyword: string, categoryId: string, type: TransactionType) => void;
+  onUpdateRule: (id: string, keyword: string, categoryId: string, type: TransactionType) => void;
   onToggleRule: (id: string) => void;
   onDeleteRule: (id: string) => void;
   onRecategorize: (onlyUncategorized: boolean) => number;
   onAIClassifyAllPending: () => Promise<void>;
   aiClassifying?: boolean;
   onAddCategory: (cat: Omit<Category, 'id' | 'isBuiltIn'>) => void;
+  onUpdateCategory: (id: string, patch: { name: string; icon: string; color: string }) => void;
   onDeleteCategory: (id: string) => void;
   onExportBackup: () => LedgerDataBackup;
   onRestoreBackup: (backup: LedgerDataBackup) => void;
@@ -93,12 +96,14 @@ export const ManageView: React.FC<ManageViewProps> = ({
   onRefreshVisionUsage,
   onResetVisionUsage,
   onAddRule,
+  onUpdateRule,
   onToggleRule,
   onDeleteRule,
   onRecategorize,
   onAIClassifyAllPending,
   aiClassifying = false,
   onAddCategory,
+  onUpdateCategory,
   onDeleteCategory,
   onExportBackup,
   onRestoreBackup,
@@ -112,6 +117,11 @@ export const ManageView: React.FC<ManageViewProps> = ({
 }) => {
   const restoreInputRef = useRef<HTMLInputElement>(null);
 
+  // 设置页分段导航（极简清爽分组，减少长页面滚动）
+  const [activeSection, setActiveSection] = useState<'ai' | 'rules' | 'data' | 'about'>('ai');
+  const [catListType, setCatListType] = useState<TransactionType>('expense');
+  const [showAllCats, setShowAllCats] = useState(false);
+
   // 新增分类规则状态
   const [showRuleForm, setShowRuleForm] = useState(false);
   const [ruleType, setRuleType] = useState<TransactionType>('expense');
@@ -119,8 +129,15 @@ export const ManageView: React.FC<ManageViewProps> = ({
   const [ruleCategoryId, setRuleCategoryId] = useState('food');
   const [showBuiltInRules, setShowBuiltInRules] = useState(false);
 
-  // 新增自定义分类状态
+  // 编辑现有规则状态
+  const [editingRuleId, setEditingRuleId] = useState<string | null>(null);
+  const [editRuleKeyword, setEditRuleKeyword] = useState('');
+  const [editRuleCategoryId, setEditRuleCategoryId] = useState('food');
+  const [editRuleType, setEditRuleType] = useState<TransactionType>('expense');
+
+  // 新增/编辑自定义分类状态
   const [showCatForm, setShowCatForm] = useState(false);
+  const [editingCatId, setEditingCatId] = useState<string | null>(null);
   const [catType, setCatType] = useState<TransactionType>('expense');
   const [catName, setCatName] = useState('');
   const [catIcon, setCatIcon] = useState<string>('Tag');
@@ -192,6 +209,34 @@ export const ManageView: React.FC<ManageViewProps> = ({
     onNotify('已保存自动分类规则');
   };
 
+  const startEditRule = (rule: CategoryRule) => {
+    setEditingRuleId(rule.id);
+    setEditRuleKeyword(rule.keyword);
+    setEditRuleCategoryId(rule.categoryId);
+    setEditRuleType(rule.type);
+  };
+
+  const handleSaveEditRule = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingRuleId) return;
+    const cleaned = editRuleKeyword.trim();
+    if (!cleaned) {
+      onNotify('关键词不能为空');
+      return;
+    }
+    onUpdateRule(editingRuleId, cleaned, editRuleCategoryId, editRuleType);
+    setEditingRuleId(null);
+  };
+
+  const startEditCategory = (cat: Category) => {
+    setEditingCatId(cat.id);
+    setCatName(cat.name);
+    setCatType(cat.type);
+    setCatIcon(cat.icon);
+    setCatColor(cat.color);
+    setShowCatForm(true);
+  };
+
   const handleSubmitCategory = (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = catName.trim();
@@ -199,8 +244,20 @@ export const ManageView: React.FC<ManageViewProps> = ({
       onNotify('请输入分类名称');
       return;
     }
-    if (categories.some((c) => c.name === cleaned && c.type === catType)) {
+    if (
+      categories.some(
+        (c) => c.name === cleaned && c.type === catType && c.id !== editingCatId
+      )
+    ) {
       onNotify('已存在同名分类');
+      return;
+    }
+    if (editingCatId) {
+      onUpdateCategory(editingCatId, { name: cleaned, icon: catIcon, color: catColor });
+      setEditingCatId(null);
+      setCatName('');
+      setShowCatForm(false);
+      onNotify(`已更新分类「${cleaned}」`);
       return;
     }
     onAddCategory({
@@ -252,16 +309,65 @@ export const ManageView: React.FC<ManageViewProps> = ({
     }
   };
 
+  const filteredManageCategories = useMemo(
+    () => categories.filter((c) => c.type === catListType),
+    [categories, catListType]
+  );
+  const displayedManageCategories = showAllCats
+    ? filteredManageCategories
+    : filteredManageCategories.slice(0, 12);
+
   return (
     <div className="flex flex-col gap-3.5 pb-6">
-      <div>
-        <h2 className="text-lg font-bold text-slate-900 dark:text-white">设置</h2>
-        <p className="text-xs text-slate-400 mt-0.5">
-          视觉 AI 识别模型、自动分类规则、消费分类与数据备份
-        </p>
+      <div className="flex items-center justify-between gap-2">
+        <div>
+          <h2 className="text-lg font-bold text-slate-900 dark:text-white tracking-tight">设置</h2>
+          <p className="text-[11px] text-slate-400 mt-0.5">
+            {activeSection === 'ai'
+              ? '视觉 AI 识图与智能分类模型配置'
+              : activeSection === 'rules'
+              ? '自定义规则、红包阈值与 43 项消费分类'
+              : activeSection === 'data'
+              ? '外观主题切换与本地多重防丢备份'
+              : `轻账 v${APP_VERSION} · 跨端更新、分享与隐私声明`}
+          </p>
+        </div>
+        <span className="text-[11px] font-semibold px-2.5 py-1 rounded-full bg-white dark:bg-[#131620] border border-slate-200/70 dark:border-white/[0.07] text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
+          v{APP_VERSION}
+        </span>
+      </div>
+
+      {/* 顶部分段胶囊切换栏 */}
+      <div className="grid grid-cols-4 gap-1 bg-white dark:bg-[#131620] p-1 rounded-2xl border border-slate-200/70 dark:border-white/[0.07] shadow-2xs sticky top-0 z-10">
+        {(
+          [
+            ['ai', 'AI 识别', Boolean(visionConfig.apiKey.trim()) ? 'bg-emerald-500' : 'bg-amber-400'],
+            ['rules', '规则分类', null],
+            ['data', '数据外观', null],
+            ['about', '关于更新', null],
+          ] as ['ai' | 'rules' | 'data' | 'about', string, string | null][]
+        ).map(([key, label, dotClass]) => {
+          const active = activeSection === key;
+          return (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setActiveSection(key)}
+              className={`h-8 rounded-xl text-[11px] font-semibold transition-all flex items-center justify-center gap-1 cursor-pointer ${
+                active
+                  ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-950 shadow-2xs'
+                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+              }`}
+            >
+              <span>{label}</span>
+              {dotClass && <span className={`w-1.5 h-1.5 rounded-full ${dotClass}`} />}
+            </button>
+          );
+        })}
       </div>
 
       {/* 0. 视觉 AI 识别设置（拼多多先用后付截图补全专用） */}
+      {activeSection === 'ai' && (
       <div className="bg-white dark:bg-[#131620] rounded-[24px] p-4 border border-slate-200/70 dark:border-white/[0.07] space-y-3">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5">
@@ -544,8 +650,11 @@ export const ManageView: React.FC<ManageViewProps> = ({
           </div>
         </div>
       </div>
+      )}
 
       {/* 1. 自动分类规则引擎 */}
+      {activeSection === 'rules' && (
+      <>
       <div className="bg-white dark:bg-[#131620] rounded-[24px] p-4 border border-slate-200/70 dark:border-white/[0.07] space-y-3">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-1.5">
@@ -680,15 +789,91 @@ export const ManageView: React.FC<ManageViewProps> = ({
           <div className="divide-y divide-slate-100 dark:divide-white/[0.05]">
             {customRules.map((rule) => {
               const cat = categoryMap.get(rule.categoryId);
+              const isEditing = editingRuleId === rule.id;
+              const editCats = categories.filter((c) => c.type === editRuleType);
+
+              if (isEditing) {
+                return (
+                  <form
+                    key={rule.id}
+                    onSubmit={handleSaveEditRule}
+                    className="py-2.5 my-1 rounded-2xl bg-slate-50 dark:bg-white/[0.04] px-3 space-y-2 border border-indigo-500/25"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
+                        编辑分类规则
+                      </span>
+                      <div className="inline-flex bg-white dark:bg-white/[0.07] p-0.5 rounded-lg">
+                        {(['expense', 'income'] as TransactionType[]).map((t) => (
+                          <button
+                            key={t}
+                            type="button"
+                            onClick={() => {
+                              setEditRuleType(t);
+                              const first = categories.find((c) => c.type === t);
+                              if (first) setEditRuleCategoryId(first.id);
+                            }}
+                            className={`px-2 py-0.5 text-[10px] font-medium rounded-md cursor-pointer ${
+                              editRuleType === t
+                                ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-950'
+                                : 'text-slate-500'
+                            }`}
+                          >
+                            {t === 'expense' ? '支出' : '收入'}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <input
+                      type="text"
+                      value={editRuleKeyword}
+                      onChange={(e) => setEditRuleKeyword(e.target.value)}
+                      placeholder="关键词，多个可用 | 分隔"
+                      className="w-full bg-white dark:bg-[#131620] border border-slate-200/80 dark:border-white/[0.08] rounded-xl px-2.5 py-1.5 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-indigo-400"
+                    />
+
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[11px] text-slate-500 shrink-0">归入</span>
+                      <select
+                        value={editRuleCategoryId}
+                        onChange={(e) => setEditRuleCategoryId(e.target.value)}
+                        className="flex-1 bg-white dark:bg-[#131620] border border-slate-200/80 dark:border-white/[0.08] rounded-xl px-2 py-1.5 text-xs text-slate-900 dark:text-white focus:outline-none"
+                      >
+                        {editCats.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => setEditingRuleId(null)}
+                        className="px-2.5 py-1.5 rounded-xl bg-white dark:bg-white/[0.08] text-slate-600 dark:text-slate-300 text-[11px] font-medium cursor-pointer"
+                      >
+                        取消
+                      </button>
+                      <button
+                        type="submit"
+                        className="px-3 py-1.5 rounded-xl bg-indigo-600 text-white text-[11px] font-semibold cursor-pointer"
+                      >
+                        保存
+                      </button>
+                    </div>
+                  </form>
+                );
+              }
+
               return (
                 <div key={rule.id} className="py-2 flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
+                  <div className="flex items-center gap-2 min-w-0 flex-1">
                     <button
                       type="button"
                       onClick={() => onToggleRule(rule.id)}
                       className={`w-8 h-4.5 rounded-full transition-colors relative shrink-0 cursor-pointer ${
                         rule.enabled ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'
                       }`}
+                      aria-label={rule.enabled ? '停用规则' : '启用规则'}
                     >
                       <span
                         className={`absolute top-0.5 w-3.5 h-3.5 rounded-full bg-white transition-transform ${
@@ -696,8 +881,13 @@ export const ManageView: React.FC<ManageViewProps> = ({
                         }`}
                       />
                     </button>
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
+                    <button
+                      type="button"
+                      onClick={() => startEditRule(rule)}
+                      className="min-w-0 text-left flex-1 cursor-pointer group"
+                      title="点击编辑此规则"
+                    >
+                      <div className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors">
                         {rule.keyword}
                       </div>
                       <div className="text-[10px] text-slate-400">
@@ -705,18 +895,33 @@ export const ManageView: React.FC<ManageViewProps> = ({
                         <span style={{ color: cat?.color || '#64748B' }} className="font-semibold">
                           {cat?.name || '其他'}
                         </span>
+                        <span className="ml-1.5 opacity-0 group-hover:opacity-100 transition-opacity text-indigo-500">
+                          点击修改
+                        </span>
                       </div>
-                    </div>
+                    </button>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => onDeleteRule(rule.id)}
-                    className="p-1.5 text-slate-400 hover:text-red-500 cursor-pointer"
-                    aria-label="删除规则"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  <div className="flex items-center gap-0.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => startEditRule(rule)}
+                      className="p-1.5 text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 cursor-pointer"
+                      aria-label="编辑规则"
+                      title="编辑规则"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onDeleteRule(rule.id)}
+                      className="p-1.5 text-slate-400 hover:text-red-500 cursor-pointer"
+                      aria-label="删除规则"
+                      title="删除规则"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
               );
             })}
@@ -827,7 +1032,17 @@ export const ManageView: React.FC<ManageViewProps> = ({
           <h3 className="text-sm font-bold text-slate-900 dark:text-white">消费分类管理</h3>
           <button
             type="button"
-            onClick={() => setShowCatForm((v) => !v)}
+            onClick={() => {
+              if (showCatForm && editingCatId) {
+                setEditingCatId(null);
+                setCatName('');
+                setShowCatForm(false);
+              } else {
+                setEditingCatId(null);
+                setCatName('');
+                setShowCatForm((v) => !v);
+              }
+            }}
             className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-slate-100 dark:bg-white/[0.08] text-slate-700 dark:text-slate-200 text-[11px] font-semibold cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
@@ -851,8 +1066,9 @@ export const ManageView: React.FC<ManageViewProps> = ({
               />
               <select
                 value={catType}
+                disabled={Boolean(editingCatId)}
                 onChange={(e) => setCatType(e.target.value as TransactionType)}
-                className="bg-white dark:bg-[#131620] border border-slate-200/80 dark:border-white/[0.08] rounded-xl px-2 py-1.5 text-xs text-slate-900 dark:text-white"
+                className="bg-white dark:bg-[#131620] border border-slate-200/80 dark:border-white/[0.08] rounded-xl px-2 py-1.5 text-xs text-slate-900 dark:text-white disabled:opacity-50"
               >
                 <option value="expense">支出</option>
                 <option value="income">收入</option>
@@ -891,43 +1107,105 @@ export const ManageView: React.FC<ManageViewProps> = ({
               ))}
             </div>
 
-            <button
-              type="submit"
-              className="w-full h-9 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-950 text-xs font-semibold cursor-pointer"
-            >
-              添加分类
-            </button>
+            <div className="flex items-center gap-2">
+              {editingCatId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingCatId(null);
+                    setCatName('');
+                    setShowCatForm(false);
+                  }}
+                  className="px-4 h-9 rounded-xl bg-white dark:bg-white/[0.08] text-slate-600 dark:text-slate-300 text-xs font-semibold cursor-pointer"
+                >
+                  取消
+                </button>
+              )}
+              <button
+                type="submit"
+                className="flex-1 h-9 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-950 text-xs font-semibold cursor-pointer"
+              >
+                {editingCatId ? '保存修改' : '添加分类'}
+              </button>
+            </div>
           </form>
         )}
 
+        <div className="flex items-center justify-between gap-2">
+          <div className="inline-flex bg-slate-100 dark:bg-white/[0.06] p-0.5 rounded-xl">
+            {(['expense', 'income'] as TransactionType[]).map((t) => {
+              const count = categories.filter((c) => c.type === t).length;
+              return (
+                <button
+                  key={t}
+                  type="button"
+                  onClick={() => {
+                    setCatListType(t);
+                    setShowAllCats(false);
+                  }}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer ${
+                    catListType === t
+                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-2xs'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  {t === 'expense' ? `支出 (${count})` : `收入 (${count})`}
+                </button>
+              );
+            })}
+          </div>
+          {filteredManageCategories.length > 12 && (
+            <button
+              type="button"
+              onClick={() => setShowAllCats((v) => !v)}
+              className="text-[11px] font-medium text-indigo-600 dark:text-indigo-400 cursor-pointer"
+            >
+              {showAllCats ? '收起' : `展开全部 (${filteredManageCategories.length})`}
+            </button>
+          )}
+        </div>
+
         <div className="flex flex-wrap gap-1.5">
-          {categories
-            .filter((c) => c.type === 'expense')
-            .map((cat) => (
-              <div
-                key={cat.id}
-                className="inline-flex items-center gap-1.5 pl-1.5 pr-2.5 py-1 rounded-xl bg-slate-50 dark:bg-white/[0.04] border border-slate-200/60 dark:border-white/[0.06]"
-              >
-                <CategoryIcon icon={cat.icon} color={cat.color} size="xs" />
-                <span className="text-xs font-medium text-slate-700 dark:text-slate-200">
-                  {cat.name}
-                </span>
-                {!cat.isBuiltIn && (
+          {displayedManageCategories.map((cat) => (
+            <div
+              key={cat.id}
+              className="inline-flex items-center gap-1.5 pl-1.5 pr-2.5 py-1 rounded-xl bg-slate-50 dark:bg-white/[0.04] border border-slate-200/60 dark:border-white/[0.06]"
+            >
+              <CategoryIcon icon={cat.icon} color={cat.color} size="xs" />
+              <span className="text-xs font-medium text-slate-700 dark:text-slate-200">
+                {cat.name}
+              </span>
+              {!cat.isBuiltIn && (
+                <div className="inline-flex items-center gap-0.5 ml-0.5">
+                  <button
+                    type="button"
+                    onClick={() => startEditCategory(cat)}
+                    className="text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 cursor-pointer"
+                    aria-label={`编辑分类 ${cat.name}`}
+                    title={`编辑分类 ${cat.name}`}
+                  >
+                    <Pencil className="w-3 h-3" />
+                  </button>
                   <button
                     type="button"
                     onClick={() => onDeleteCategory(cat.id)}
-                    className="text-slate-400 hover:text-red-500 ml-0.5 cursor-pointer"
+                    className="text-slate-400 hover:text-red-500 cursor-pointer"
                     aria-label={`删除分类 ${cat.name}`}
+                    title={`删除分类 ${cat.name}`}
                   >
                     <Trash2 className="w-3 h-3" />
                   </button>
-                )}
-              </div>
-            ))}
+                </div>
+              )}
+            </div>
+          ))}
         </div>
       </div>
+      </>
+      )}
 
       {/* 3. 外观主题 */}
+      {activeSection === 'data' && (
       <div className="bg-white dark:bg-[#131620] rounded-[24px] p-4 border border-slate-200/70 dark:border-white/[0.07] space-y-2.5">
         <h3 className="text-sm font-bold text-slate-900 dark:text-white">外观主题</h3>
         <div className="grid grid-cols-3 gap-2">
@@ -954,9 +1232,10 @@ export const ManageView: React.FC<ManageViewProps> = ({
           ))}
         </div>
       </div>
+      )}
 
       {/* 3.5 分享给朋友 & 苹果 iPhone 桌面安装指引 */}
-      {onOpenInstallGuide && (
+      {activeSection === 'about' && onOpenInstallGuide && (
         <div className="bg-white dark:bg-[#131620] rounded-[24px] p-4 border border-slate-200/70 dark:border-white/[0.07] flex items-center justify-between gap-3">
           <div className="flex items-start gap-2.5 min-w-0">
             <div className="w-9 h-9 rounded-2xl bg-indigo-500/12 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
@@ -983,6 +1262,7 @@ export const ManageView: React.FC<ManageViewProps> = ({
       )}
 
       {/* 4. 本地数据导出与备份 */}
+      {activeSection === 'data' && (
       <div className="bg-white dark:bg-[#131620] rounded-[24px] p-4 border border-slate-200/70 dark:border-white/[0.07] space-y-2.5">
         <div className="flex items-center justify-between gap-2">
           <h3 className="text-sm font-bold text-slate-900 dark:text-white">数据备份与导出</h3>
@@ -1070,9 +1350,10 @@ export const ManageView: React.FC<ManageViewProps> = ({
           )}
         </div>
       </div>
+      )}
 
       {/* 5. 版本号与更新通告 */}
-      {onOpenUpdateNotice && (
+      {activeSection === 'about' && onOpenUpdateNotice && (
         <div className="bg-white dark:bg-[#131620] rounded-[24px] p-4 border border-slate-200/70 dark:border-white/[0.07] space-y-2.5">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">

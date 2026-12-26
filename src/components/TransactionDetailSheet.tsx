@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Camera, Check, Loader2, Sparkles, Trash2, X } from 'lucide-react';
+import { Camera, Check, ChevronDown, ChevronUp, Loader2, Search, Sparkles, Trash2, X } from 'lucide-react';
 import { Category, Transaction, TransactionType } from '../types/ledger';
 import {
   extractSuggestedKeyword,
@@ -48,6 +48,8 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
   const [isRefunded, setIsRefunded] = useState<boolean>(false);
   const [originalAmount, setOriginalAmount] = useState<number | undefined>(undefined);
   const [confirmDelete, setConfirmDelete] = useState<boolean>(false);
+  const [showAllCats, setShowAllCats] = useState<boolean>(false);
+  const [catQuery, setCatQuery] = useState<string>('');
 
   useEffect(() => {
     if (!transaction) return;
@@ -62,12 +64,39 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
     setIsRefunded(Boolean(transaction.isRefunded));
     setOriginalAmount(transaction.originalAmount);
     setConfirmDelete(false);
+    setShowAllCats(false);
+    setCatQuery('');
   }, [transaction]);
 
-  const typedCategories = useMemo(
-    () => categories.filter((c) => c.type === type),
-    [categories, type]
-  );
+  // 按历史使用频次排序，常用分类置顶，并确保当前分类始终可见
+  const typedCategories = useMemo(() => {
+    const freq = new Map<string, number>();
+    for (let i = 0; i < allTransactions.length; i++) {
+      const tx = allTransactions[i];
+      if (tx.type === type) {
+        freq.set(tx.categoryId, (freq.get(tx.categoryId) || 0) + 1);
+      }
+    }
+    return categories
+      .filter((c) => c.type === type)
+      .map((cat, idx) => ({ cat, idx, count: freq.get(cat.id) || 0 }))
+      .sort((a, b) => (b.count !== a.count ? b.count - a.count : a.idx - b.idx))
+      .map((item) => item.cat);
+  }, [categories, allTransactions, type]);
+
+  const visibleCategories = useMemo(() => {
+    const q = catQuery.trim().toLowerCase();
+    if (q) {
+      return typedCategories.filter((c) => c.name.toLowerCase().includes(q));
+    }
+    if (showAllCats || typedCategories.length <= 10) return typedCategories;
+    const top10 = typedCategories.slice(0, 10);
+    const current = typedCategories.find((c) => c.id === categoryId);
+    if (current && !top10.some((c) => c.id === current.id)) {
+      return [current, ...top10.slice(0, 9)];
+    }
+    return top10;
+  }, [typedCategories, catQuery, showAllCats, categoryId]);
 
   // 实时计算同一关键词还会同步归类多少笔现有账单
   const matchingSiblingCount = useMemo(() => {
@@ -166,10 +195,12 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
                   ? 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'
                   : transaction.source === 'alipay'
                   ? 'bg-blue-500/12 text-blue-600 dark:text-blue-400'
+                  : transaction.source === 'bank'
+                  ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
                   : 'bg-slate-100 dark:bg-white/[0.08] text-slate-500 dark:text-slate-300'
               }`}
             >
-              {getSourceLabel(transaction.source)}
+              {getSourceLabel(transaction.source, transaction.bankName)}
             </span>
           </div>
           <button
@@ -268,9 +299,9 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
             </div>
           )}
 
-          {/* 消费分类选择器 */}
-          <div>
-            <div className="flex items-center justify-between mb-2">
+          {/* 消费分类选择器（常用置顶 + 快捷搜索 + 折叠展开） */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
               <label className="text-xs font-semibold text-slate-600 dark:text-slate-300">
                 消费类别
               </label>
@@ -281,6 +312,8 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
                     type="button"
                     onClick={() => {
                       setType(t);
+                      setShowAllCats(false);
+                      setCatQuery('');
                       const first = categories.find((c) => c.type === t);
                       if (first) setCategoryId(first.id);
                     }}
@@ -296,8 +329,46 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-5 gap-2">
-              {typedCategories.map((cat) => {
+            {typedCategories.length > 10 && (
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 flex-1 bg-slate-100/90 dark:bg-white/[0.06] rounded-xl px-2.5 py-1.5">
+                  <Search className="w-3 h-3 text-slate-400 shrink-0" />
+                  <input
+                    type="text"
+                    value={catQuery}
+                    onChange={(e) => setCatQuery(e.target.value)}
+                    placeholder="搜索分类（如：游戏、话费、快递）"
+                    className="w-full bg-transparent text-[11px] text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none"
+                  />
+                  {catQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setCatQuery('')}
+                      className="text-slate-400 hover:text-slate-600 cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+                {!catQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllCats((v) => !v)}
+                    className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 shrink-0 cursor-pointer"
+                  >
+                    <span>{showAllCats ? '收起常用' : `全部 (${typedCategories.length})`}</span>
+                    {showAllCats ? (
+                      <ChevronUp className="w-3 h-3" />
+                    ) : (
+                      <ChevronDown className="w-3 h-3" />
+                    )}
+                  </button>
+                )}
+              </div>
+            )}
+
+            <div className="grid grid-cols-5 gap-1.5">
+              {visibleCategories.map((cat) => {
                 const selected = cat.id === categoryId;
                 return (
                   <button
@@ -309,11 +380,13 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
                         setRememberRule(true);
                       }
                     }}
-                    className="flex flex-col items-center gap-1 py-1 cursor-pointer"
+                    className={`flex flex-col items-center gap-1 py-1.5 rounded-xl transition-colors cursor-pointer ${
+                      selected ? 'bg-slate-100/90 dark:bg-white/[0.06]' : ''
+                    }`}
                   >
                     <CategoryIcon icon={cat.icon} color={cat.color} size="sm" active={selected} />
                     <span
-                      className={`text-[11px] truncate max-w-full ${
+                      className={`text-[11px] truncate max-w-full px-0.5 ${
                         selected
                           ? 'font-semibold text-slate-900 dark:text-white'
                           : 'text-slate-500 dark:text-slate-400'
@@ -325,6 +398,11 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
                 );
               })}
             </div>
+            {visibleCategories.length === 0 && (
+              <div className="py-3 text-center text-[11px] text-slate-400">
+                未找到匹配「{catQuery}」的分类
+              </div>
+            )}
           </div>
 
           {/* 记住自动分类规则（同时立即同步归类后面所有包含同关键词的账单） */}

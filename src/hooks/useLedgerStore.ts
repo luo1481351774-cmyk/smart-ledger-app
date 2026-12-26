@@ -412,7 +412,8 @@ export function useLedgerStore() {
     (
       newItems: Transaction[],
       meta: {
-        platform: 'wechat' | 'alipay';
+        platform: 'wechat' | 'alipay' | 'bank';
+        bankName?: string;
         fileName: string;
         skippedCount: number;
         existingRefundOffsets?: ExistingRefundOffset[];
@@ -455,6 +456,7 @@ export function useLedgerStore() {
         id: `hist_${Date.now()}`,
         importedAt: new Date().toISOString(),
         platform: meta.platform,
+        bankName: meta.bankName,
         fileName: meta.fileName,
         importedCount: newItems.length,
         skippedCount: meta.skippedCount,
@@ -507,6 +509,20 @@ export function useLedgerStore() {
       prev.map((r) => (r.id === id ? { ...r, enabled: !r.enabled } : r))
     );
   }, []);
+
+  const updateCustomRule = useCallback(
+    (id: string, keyword: string, categoryId: string, type: TransactionType) => {
+      const cleaned = keyword.trim();
+      if (!cleaned) return false;
+      setCustomRules((prev) =>
+        prev.map((r) =>
+          r.id === id ? { ...r, keyword: cleaned, categoryId, type, enabled: true } : r
+        )
+      );
+      return true;
+    },
+    []
+  );
 
   const deleteCustomRule = useCallback((id: string) => {
     setCustomRules((prev) => prev.filter((r) => r.id !== id));
@@ -581,6 +597,17 @@ export function useLedgerStore() {
     setCategories((prev) => [...prev, created]);
     return created;
   }, []);
+
+  const updateCategory = useCallback(
+    (id: string, patch: { name: string; icon: string; color: string }) => {
+      const cleaned = patch.name.trim();
+      if (!cleaned) return;
+      setCategories((prev) =>
+        prev.map((c) => (c.id === id && !c.isBuiltIn ? { ...c, ...patch, name: cleaned } : c))
+      );
+    },
+    []
+  );
 
   const deleteCategory = useCallback((id: string) => {
     const fallbackExpense = 'other_expense';
@@ -758,10 +785,12 @@ export function useLedgerStore() {
     applyAIClassifications,
     importTransactions,
     upsertCustomRule,
+    updateCustomRule,
     toggleCustomRule,
     deleteCustomRule,
     recategorizeImportedTransactions,
     addCategory,
+    updateCategory,
     deleteCategory,
     setMonthlyBudget,
     setTransferRedPacketLimit,

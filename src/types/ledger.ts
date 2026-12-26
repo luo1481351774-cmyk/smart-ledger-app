@@ -1,6 +1,6 @@
 export type TransactionType = 'expense' | 'income';
 
-export type BillSource = 'manual' | 'wechat' | 'alipay';
+export type BillSource = 'manual' | 'wechat' | 'alipay' | 'bank';
 
 export type CategoryMatchReason =
   | 'manual'
@@ -62,6 +62,8 @@ export interface Transaction {
   time: string; // HH:mm
   timestamp: number;
   source: BillSource;
+  /** 银行卡账单来源名称（如：招商银行、工商银行、建设银行） */
+  bankName?: string;
   paymentMethod?: string;
   externalId?: string;
   rawCategory?: string;
@@ -113,7 +115,9 @@ export interface ParsedBillStats {
 }
 
 export interface ParsedBillResult {
-  platform: 'wechat' | 'alipay' | 'unknown';
+  platform: 'wechat' | 'alipay' | 'bank' | 'unknown';
+  /** 识别到的银行名称（仅 platform === 'bank' 时有值） */
+  bankName?: string;
   fileName: string;
   encoding: string;
   items: ParsedBillItem[];
@@ -127,7 +131,8 @@ export interface ParsedBillResult {
 export interface ImportHistoryEntry {
   id: string;
   importedAt: string;
-  platform: 'wechat' | 'alipay';
+  platform: 'wechat' | 'alipay' | 'bank';
+  bankName?: string;
   fileName: string;
   importedCount: number;
   skippedCount: number;

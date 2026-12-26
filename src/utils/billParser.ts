@@ -29,7 +29,13 @@ const NEUTRAL_HINTS = [
   '不计收支',
   '零钱通',
   '余额宝',
+  '朝朝宝',
+  '活期宝',
   '理财通',
+  '理财申购',
+  '理财赎回',
+  '基金申购',
+  '基金赎回',
   '基金',
   '信用卡还款',
   '花呗还款',
@@ -39,10 +45,66 @@ const NEUTRAL_HINTS = [
   '转入零钱通',
   '转出到银行卡',
   '银行卡转入',
+  '本人账户',
+  '同名转账',
+  '自动转存',
+  '通知存款',
   '余利宝',
   '亲情卡',
   '信用借还',
 ];
+
+/** 明确属于真实消费的「充值」（绝不误当成银行资金划转过滤掉） */
+const BANK_REAL_CONSUMPTION_RECHARGE_RE =
+  /(加油卡?|油卡|话费|手机|流量|宽带|游戏|点券|q币|qb|会员|vip|饭卡|校园卡|公交卡|地铁卡|交通卡|羊城通|深圳通|一卡通|水费|电费|燃气|物业|etc)/i;
+
+/** 银行卡「充值 / 提现 / 转出」资金划转特征（默认标记为不计收支并取消勾选） */
+const BANK_TRANSFER_OR_TOPUP_RE =
+  /(微信充值|零钱充值|支付宝充值|财付通充值|余额宝充值|钱包充值|云闪付充值|银行卡充值|账户充值|快捷充值|网银充值|提现|充值|转出到|跨行转出|行内转出|预约转出|自动转出|电子汇出|网银转出|手机银行转出|银联转出|账户转出|资金转出|理财转出|活期转出|定期转出|转账转出|内部转出|汇出|转出)/;
+
+function isBankRechargeOrTransferOut(text: string): boolean {
+  if (!BANK_TRANSFER_OR_TOPUP_RE.test(text)) return false;
+  // 含加油卡/话费/游戏/公交卡等明确消费词的充值，保留作为真实消费
+  if (/(充值)/.test(text) && !/(转出|汇出|提现)/.test(text) && BANK_REAL_CONSUMPTION_RECHARGE_RE.test(text)) {
+    return false;
+  }
+  return true;
+}
+
+const BANK_NAME_PATTERNS: Array<[string, RegExp]> = [
+  ['招商银行', /招商银行|招行|\bcmb\b/i],
+  ['工商银行', /工商银行|工行|\bicbc\b/i],
+  ['建设银行', /建设银行|建行|\bccb\b/i],
+  ['农业银行', /农业银行|农行|\babc\b/i],
+  ['中国银行', /中国银行|中行|\bboc\b/i],
+  ['交通银行', /交通银行|交行|\bbocom\b/i],
+  ['邮储银行', /邮储银行|邮政储蓄|\bpsbc\b/i],
+  ['浦发银行', /浦发银行|上海浦东发展|\bspdb\b/i],
+  ['兴业银行', /兴业银行|\bcib\b/i],
+  ['中信银行', /中信银行|\bcitic\b/i],
+  ['光大银行', /光大银行|\bceb\b/i],
+  ['民生银行', /民生银行|\bcmbc\b/i],
+  ['平安银行', /平安银行|\bpab\b/i],
+  ['广发银行', /广发银行|\bcgb\b/i],
+  ['华夏银行', /华夏银行|\bhxb\b/i],
+  ['浙商银行', /浙商银行|\bczb\b/i],
+  ['北京银行', /北京银行/],
+  ['上海银行', /上海银行/],
+  ['微众银行', /微众银行/],
+  ['网商银行', /网商银行/],
+];
+
+function detectBankName(rows: string[][], fileName: string, headerIndex: number): string {
+  const preamble = rows
+    .slice(0, Math.min(headerIndex + 1, 25))
+    .map((r) => r.join(' '))
+    .join(' ');
+  const haystack = `${preamble} ${fileName}`;
+  for (const [bankName, re] of BANK_NAME_PATTERNS) {
+    if (re.test(haystack)) return bankName;
+  }
+  return '银行卡';
+}
 
 const CLOSED_ONLY_STATUS = [
   '交易关闭',
@@ -253,10 +315,27 @@ function cleanOptionalText(value: string): string | undefined {
 }
 
 function parseAmount(raw: string): number {
-  const cleaned = cleanCell(raw).replace(/[¥￥,\s+]/g, '');
+  const cleaned = cleanCell(raw).replace(/[¥￥,\s+元]|CNY|RMB/gi, '');
   const num = Number.parseFloat(cleaned);
   if (!Number.isFinite(num)) return 0;
   return Math.round(Math.abs(num) * 100) / 100;
+}
+
+function parseSignedAmount(raw: string): { value: number; sign: -1 | 0 | 1 } {
+  const text = cleanCell(raw);
+  if (!text || text === '-' || text === '--' || text === '/') {
+    return { value: 0, sign: 0 };
+  }
+  const isParenNegative = /^[（(].*[)）]$/.test(text);
+  const cleaned = text.replace(/[¥￥,\s元（）()]|CNY|RMB/gi, '');
+  const num = Number.parseFloat(cleaned);
+  if (!Number.isFinite(num) || num === 0) {
+    return { value: 0, sign: 0 };
+  }
+  const val = Math.round(Math.abs(num) * 100) / 100;
+  if (isParenNegative || num < 0) return { value: val, sign: -1 };
+  if (cleaned.startsWith('+')) return { value: val, sign: 1 };
+  return { value: val, sign: 1 };
 }
 
 function parseDateTime(raw: string): { date: string; time: string; timestamp: number } | null {
@@ -264,6 +343,23 @@ function parseDateTime(raw: string): { date: string; time: string; timestamp: nu
   if (!text) return null;
 
   const pad = (n: number) => String(n).padStart(2, '0');
+
+  // 0. 兼容银行常见紧凑日期时间格式 YYYYMMDD / YYYYMMDDHHmmss（如 20261225 / 20261225143012）
+  const compactMatch = text.match(/^(20\d{2})(\d{2})(\d{2})(?:(\d{2})(\d{2})(\d{2})?)?$/);
+  if (compactMatch) {
+    const year = Number(compactMatch[1]);
+    const month = Number(compactMatch[2]);
+    const day = Number(compactMatch[3]);
+    const hour = Number(compactMatch[4] ?? 0);
+    const minute = Number(compactMatch[5] ?? 0);
+    const second = Number(compactMatch[6] ?? 0);
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      const date = `${year}-${pad(month)}-${pad(day)}`;
+      const time = `${pad(hour)}:${pad(minute)}`;
+      const timestamp = new Date(year, month - 1, day, hour, minute, second).getTime();
+      return Number.isFinite(timestamp) ? { date, time, timestamp } : null;
+    }
+  }
 
   // 1. 支持 YYYY-MM-DD HH:mm:ss / YYYY/MM/DD HH:mm / YYYY年MM月DD日
   const isoMatch = text.match(
@@ -327,15 +423,19 @@ function parseDateTime(raw: string): { date: string; time: string; timestamp: nu
 }
 
 interface DetectedHeader {
-  platform: 'wechat' | 'alipay' | 'unknown';
+  platform: 'wechat' | 'alipay' | 'bank' | 'unknown';
   headerIndex: number;
   cols: {
     time: number;
+    timeOnly?: number;
     tradeType: number;
     merchant: number;
     product: number;
     flow: number;
     amount: number;
+    expenseAmount?: number;
+    incomeAmount?: number;
+    direction?: number;
     paymentMethod: number;
     status: number;
     orderId: number;
@@ -435,6 +535,73 @@ function detectHeader(rows: string[][]): DetectedHeader | null {
         },
       };
     }
+
+    // 4. 各大银行卡储蓄卡/信用卡导出账单通用识别（招行/工行/建行/农行/中行/交行/邮储/股份制银行）
+    const bankDateIdx = findColumnIndex(headers, [
+      '交易日期',
+      '记账日期',
+      '交易时间',
+      '入账日期',
+      '发生日期',
+      '业务日期',
+    ]);
+    const bankExpenseIdx = findColumnIndex(headers, [
+      '支出金额',
+      '支出',
+      '借方发生额',
+      '出账金额',
+      '付出金额',
+      '减少金额',
+      '借方金额',
+    ]);
+    const bankIncomeIdx = findColumnIndex(headers, [
+      '收入金额',
+      '收入',
+      '贷方发生额',
+      '入账金额',
+      '存入金额',
+      '增加金额',
+      '贷方金额',
+    ]);
+    const bankAmountIdx = findColumnIndex(headers, [
+      '交易金额',
+      '发生额',
+      '人民币金额',
+      '记账金额',
+      '入账金额',
+      '结算金额',
+      '金额(元)',
+      '金额（元）',
+      '金额',
+    ]);
+    const hasBankSplitCols = bankExpenseIdx !== -1 && bankIncomeIdx !== -1;
+    const hasBankHintCols = headers.some((h) =>
+      /(摘要|对手|对方户名|对方名称|账户余额|联机余额|余额|交易地点|借贷|收支标志|币种|卡号|渠道)/.test(h)
+    );
+
+    if (bankDateIdx !== -1 && (hasBankSplitCols || bankAmountIdx !== -1) && hasBankHintCols) {
+      const timeOnlyIdx = headers.findIndex((h, idx) => idx !== bankDateIdx && (h === '交易时间' || h === '时间' || h === '记账时间'));
+      return {
+        platform: 'bank',
+        headerIndex: i,
+        cols: {
+          time: bankDateIdx,
+          timeOnly: timeOnlyIdx >= 0 ? timeOnlyIdx : undefined,
+          tradeType: findColumnIndex(headers, ['交易类型', '业务类型', '交易类别', '分类']),
+          merchant: findColumnIndex(headers, ['对手信息', '对方户名', '对方名称', '对方账号名称', '交易商户', '交易对方', '商户名称', '交易地点']),
+          product: findColumnIndex(headers, ['交易摘要', '摘要', '附言', '用途', '说明', '商品']),
+          flow: findColumnIndex(headers, ['收/支', '收支', '收支标志', '收付方向']),
+          amount: bankAmountIdx,
+          expenseAmount: hasBankSplitCols ? bankExpenseIdx : undefined,
+          incomeAmount: hasBankSplitCols ? bankIncomeIdx : undefined,
+          direction: findColumnIndex(headers, ['借贷标志', '借贷方向', '借/贷', '借贷', '交易方向']),
+          paymentMethod: findColumnIndex(headers, ['卡号', '交易账号', '交易卡号', '交易渠道', '支付方式']),
+          status: findColumnIndex(headers, ['交易状态', '状态']),
+          orderId: findColumnIndex(headers, ['流水号', '交易流水号', '参考号', '交易订单号', '凭证号']),
+          note: findColumnIndex(headers, ['备注', '附言', '交易附言', '用途']),
+        },
+      };
+    }
   }
 
   return null;
@@ -497,12 +664,15 @@ export function parseBillRows(
         needsReviewCount: 0,
       },
       warnings: [
-        '未识别到标准的微信支付或支付宝账单表头。请确认上传的是从微信（CSV/XLSX）或支付宝（CSV）导出的原始个人对账单文件。',
+        '未识别到标准的微信支付、支付宝或常见银行账单表头。请确认上传的是导出的 CSV / XLSX / XLS 对账单文件。',
       ],
     };
   }
 
   const { platform, headerIndex, cols } = detected;
+  const detectedBankName =
+    platform === 'bank' ? detectBankName(rows, fileName, headerIndex) : undefined;
+  let bankProxyPaymentCount = 0;
 
   const existingExternalKeys = new Set<string>();
   const existingFingerprints = new Set<string>();
@@ -534,14 +704,63 @@ export function parseBillRows(
       continue;
     }
 
-    const rawTime = cols.time >= 0 ? row[cols.time] : '';
-    const parsedTime = parseDateTime(rawTime);
+    const rawDateCell = cols.time >= 0 ? cleanCell(row[cols.time]) : '';
+    const rawTimeOnly =
+      cols.timeOnly !== undefined && cols.timeOnly >= 0 ? cleanCell(row[cols.timeOnly]) : '';
+    const rawTimeInput =
+      rawDateCell && rawTimeOnly && !rawDateCell.includes(':')
+        ? `${rawDateCell} ${rawTimeOnly}`
+        : rawDateCell;
+    const parsedTime = parseDateTime(rawTimeInput);
     if (!parsedTime) continue;
 
-    const amount = cols.amount >= 0 ? parseAmount(row[cols.amount]) : 0;
+    // 金额与方向解析：兼容微信/支付宝单列金额，以及银行「收入/支出双列」「借贷方向」「带正负号金额」
+    let amount = 0;
+    let bankFlowResolved: 'income' | 'expense' | null = null;
+    if (
+      platform === 'bank' &&
+      cols.expenseAmount !== undefined &&
+      cols.incomeAmount !== undefined
+    ) {
+      const expVal = parseAmount(row[cols.expenseAmount] ?? '');
+      const incVal = parseAmount(row[cols.incomeAmount] ?? '');
+      if (expVal > 0 && incVal === 0) {
+        amount = expVal;
+        bankFlowResolved = 'expense';
+      } else if (incVal > 0 && expVal === 0) {
+        amount = incVal;
+        bankFlowResolved = 'income';
+      } else if (incVal > 0 && expVal > 0) {
+        amount = Math.round(Math.abs(incVal - expVal) * 100) / 100;
+        bankFlowResolved = incVal >= expVal ? 'income' : 'expense';
+      }
+    } else if (platform === 'bank' && cols.amount >= 0) {
+      const signed = parseSignedAmount(row[cols.amount]);
+      amount = signed.value;
+      const dirCell =
+        (cols.direction !== undefined && cols.direction >= 0 ? cleanCell(row[cols.direction]) : '') ||
+        (cols.flow >= 0 ? cleanCell(row[cols.flow]) : '');
+      if (/^(借|借方|支出|付|出账|dr|debit)$/i.test(dirCell)) {
+        bankFlowResolved = 'expense';
+      } else if (/^(贷|贷方|收入|收|入账|cr|credit)$/i.test(dirCell)) {
+        bankFlowResolved = 'income';
+      } else if (signed.sign === -1) {
+        bankFlowResolved = 'expense';
+      } else if (rawDateCell && cleanCell(row[cols.amount]).trim().startsWith('+')) {
+        bankFlowResolved = 'income';
+      }
+    } else {
+      amount = cols.amount >= 0 ? parseAmount(row[cols.amount]) : 0;
+    }
     if (amount <= 0) continue;
 
-    const rawFlow = cols.flow >= 0 ? cleanCell(row[cols.flow]) : '';
+    const rawFlowCell = cols.flow >= 0 ? cleanCell(row[cols.flow]) : '';
+    const rawFlow =
+      platform === 'bank' && bankFlowResolved
+        ? bankFlowResolved === 'income'
+          ? '收入'
+          : '支出'
+        : rawFlowCell;
     const rawStatus = cols.status >= 0 ? cleanCell(row[cols.status]) : '';
     const rawCategory = cols.tradeType >= 0 ? cleanOptionalText(row[cols.tradeType]) : undefined;
     const merchant = cols.merchant >= 0 ? cleanOptionalText(row[cols.merchant]) : undefined;
@@ -552,6 +771,13 @@ export function parseBillRows(
     const note = cols.note >= 0 ? cleanOptionalText(row[cols.note]) : undefined;
 
     const combinedText = `${rawFlow} ${rawCategory || ''} ${merchant || ''} ${product || ''}`;
+
+    if (
+      platform === 'bank' &&
+      /(财付通|微信支付|支付宝|美团支付|抖音支付)/.test(combinedText)
+    ) {
+      bankProxyPaymentCount++;
+    }
 
     const isSeparateRefund = isSeparateRefundRow({
       rawFlow,
@@ -564,20 +790,29 @@ export function parseBillRows(
 
     const isNeutral =
       !isSeparateRefund &&
-      (rawFlow === '不计收支' ||
-        rawFlow === '/' ||
-        rawFlow === '其他' ||
-        rawFlow === '' ||
-        (rawFlow !== '支出' && rawFlow !== '收入') ||
-        (rawFlow !== '收入' &&
-          NEUTRAL_HINTS.some(
-            (hint) =>
-              (rawCategory && rawCategory.includes(hint)) ||
-              (merchant && merchant.includes(hint))
-          )));
+      (platform === 'bank'
+        ? NEUTRAL_HINTS.some((hint) => combinedText.includes(hint)) ||
+          isBankRechargeOrTransferOut(combinedText)
+        : rawFlow === '不计收支' ||
+          rawFlow === '/' ||
+          rawFlow === '其他' ||
+          rawFlow === '' ||
+          (rawFlow !== '支出' && rawFlow !== '收入') ||
+          (rawFlow !== '收入' &&
+            NEUTRAL_HINTS.some(
+              (hint) =>
+                (rawCategory && rawCategory.includes(hint)) ||
+                (merchant && merchant.includes(hint))
+            )));
 
     const type: TransactionType =
-      rawFlow === '收入' || isSeparateRefund ? 'income' : 'expense';
+      platform === 'bank' && bankFlowResolved
+        ? bankFlowResolved
+        : rawFlow === '收入' ||
+          isSeparateRefund ||
+          (platform === 'bank' && /(工资|薪资|入账|退税|分红|利息|结息)/.test(combinedText))
+        ? 'income'
+        : 'expense';
 
     const isClosed = CLOSED_ONLY_STATUS.some((s) => rawStatus.includes(s));
 
@@ -668,8 +903,15 @@ export function parseBillRows(
       date: parsedTime.date,
       time: parsedTime.time,
       timestamp: parsedTime.timestamp,
-      source: platform === 'wechat' ? 'wechat' : 'alipay',
-      paymentMethod,
+      source:
+        platform === 'wechat'
+          ? 'wechat'
+          : platform === 'alipay'
+          ? 'alipay'
+          : 'bank',
+      bankName: detectedBankName,
+      paymentMethod:
+        paymentMethod || (platform === 'bank' ? detectedBankName : undefined),
       externalId,
       rawCategory,
       matchReason: categorization.matchReason,
@@ -812,10 +1054,15 @@ export function parseBillRows(
 
   if (items.length === 0) {
     warnings.push('已识别到账单表头，但未解析出有效金额的交易记录。');
+  } else if (platform === 'bank' && bankProxyPaymentCount > 0) {
+    warnings.push(
+      `检测到 ${bankProxyPaymentCount} 笔经「微信支付/支付宝/财付通」代扣的银行流水；若你已导入过微信或支付宝账单，建议取消勾选这些代扣行以免重复计算。`
+    );
   }
 
   return {
     platform,
+    bankName: detectedBankName,
     fileName,
     encoding,
     items,

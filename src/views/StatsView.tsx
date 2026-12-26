@@ -124,7 +124,7 @@ export const StatsView: React.FC<StatsViewProps> = ({
   };
 
   return (
-    <div className="flex flex-col gap-3.5 pb-6">
+    <div className="flex flex-col gap-3 pb-6">
       {/* 顶栏切换：支出/收入 + 按月/按年/全部 */}
       <div className="flex items-center justify-between gap-2">
         <div className="inline-flex bg-white dark:bg-[#131620] p-1 rounded-2xl border border-slate-200/70 dark:border-white/[0.07]">
@@ -462,26 +462,38 @@ export const StatsView: React.FC<StatsViewProps> = ({
               />
             </div>
 
-            {/* 渠道对比条 */}
-            <div className="grid grid-cols-3 gap-2 my-3 pt-3 border-t border-slate-100 dark:border-white/[0.06]">
+            {/* 渠道对比条（极简紧致卡片 + 占比徽标） */}
+            <div className="grid grid-cols-2 gap-2 my-3 pt-3 border-t border-slate-100 dark:border-white/[0.06]">
               {[
                 { label: '微信支付', val: stats.sourceBreakdown.wechat, dot: 'bg-emerald-500' },
                 { label: '支付宝', val: stats.sourceBreakdown.alipay, dot: 'bg-blue-500' },
+                { label: '银行卡', val: stats.sourceBreakdown.bank, dot: 'bg-amber-500' },
                 { label: '手动记账', val: stats.sourceBreakdown.manual, dot: 'bg-slate-400' },
-              ].map((src) => (
-                <div
-                  key={src.label}
-                  className="rounded-xl bg-slate-50 dark:bg-white/[0.03] px-2.5 py-2"
-                >
-                  <div className="flex items-center gap-1.5 text-[10px] text-slate-400">
-                    <span className={`w-1.5 h-1.5 rounded-full ${src.dot}`} />
-                    <span>{src.label}</span>
+              ].map((src) => {
+                const pct =
+                  stats.totalAmount > 0 ? Math.round((src.val / stats.totalAmount) * 100) : 0;
+                return (
+                  <div
+                    key={src.label}
+                    className="rounded-xl bg-slate-50/90 dark:bg-white/[0.03] border border-slate-200/40 dark:border-white/[0.04] px-2.5 py-2 flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 text-[10px] text-slate-400">
+                        <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${src.dot}`} />
+                        <span className="truncate">{src.label}</span>
+                      </div>
+                      <div className="text-xs font-bold tabular-nums text-slate-800 dark:text-slate-100 mt-0.5">
+                        ¥{formatCompactNumber(src.val)}
+                      </div>
+                    </div>
+                    {src.val > 0 && (
+                      <span className="text-[10px] font-semibold tabular-nums text-slate-400 shrink-0">
+                        {pct}%
+                      </span>
+                    )}
                   </div>
-                  <div className="text-xs font-bold tabular-nums text-slate-800 dark:text-slate-100 mt-0.5">
-                    ¥{formatCompactNumber(src.val)}
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
 
             {/* 分类排行榜 */}

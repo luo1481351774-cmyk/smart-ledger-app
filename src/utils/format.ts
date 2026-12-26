@@ -73,12 +73,14 @@ export function formatDayHeader(dateStr: string): string {
   return `${m}月${d}日 ${weekday}`;
 }
 
-export function getSourceLabel(source: BillSource): string {
+export function getSourceLabel(source: BillSource, bankName?: string): string {
   switch (source) {
     case 'wechat':
       return '微信';
     case 'alipay':
       return '支付宝';
+    case 'bank':
+      return bankName || '银行卡';
     case 'manual':
     default:
       return '手动';
@@ -129,7 +131,7 @@ export function exportTransactionsToCsv(
         tx.merchant || tx.title,
         tx.product || '',
         tx.note || '',
-        getSourceLabel(tx.source),
+        getSourceLabel(tx.source, tx.bankName),
         tx.paymentMethod || '',
       ]
         .map(escapeCsv)

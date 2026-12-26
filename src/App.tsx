@@ -316,7 +316,7 @@ export function App() {
         )}
 
         {/* 主内容滚动区 */}
-        <main className="flex-1 overflow-y-auto no-scrollbar px-4 pt-4 safe-pt">
+        <main className="flex-1 overflow-y-auto no-scrollbar px-4 pt-3 safe-pt">
           <Suspense fallback={<ViewLoadingFallback />}>
             {activeTab === 'ledger' && (
               <LedgerView
@@ -438,6 +438,16 @@ export function App() {
                     showToast(`已保存规则并同步归类 ${synced} 笔现有同类账单`);
                   }
                 }}
+                onUpdateRule={(id, kw, catId, type) => {
+                  const ok = store.updateCustomRule(id, kw, catId, type);
+                  if (!ok) return;
+                  const synced = store.applyRuleToExisting(kw, catId, type);
+                  showToast(
+                    synced > 0
+                      ? `已更新规则并同步归类 ${synced} 笔同类账单`
+                      : '已更新自动分类规则'
+                  );
+                }}
                 onToggleRule={store.toggleCustomRule}
                 onDeleteRule={store.deleteCustomRule}
                 onRecategorize={store.recategorizeImportedTransactions}
@@ -449,6 +459,7 @@ export function App() {
                 }}
                 aiClassifying={aiClassifying}
                 onAddCategory={store.addCategory}
+                onUpdateCategory={store.updateCategory}
                 onDeleteCategory={store.deleteCategory}
                 onExportBackup={store.exportBackup}
                 onRestoreBackup={store.restoreBackup}
@@ -476,6 +487,7 @@ export function App() {
         <QuickAddSheet
           open={quickAddOpen}
           categories={store.categories}
+          transactions={store.transactions}
           onClose={() => setQuickAddOpen(false)}
           onSave={(tx) => {
             store.addTransaction(tx);

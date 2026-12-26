@@ -15,7 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { CategoryIcon } from '../components/CategoryIcon';
-import { SAMPLE_ALIPAY_CSV, SAMPLE_WECHAT_CSV } from '../data/sampleBills';
+import { SAMPLE_ALIPAY_CSV, SAMPLE_BANK_CSV, SAMPLE_WECHAT_CSV } from '../data/sampleBills';
 import {
   Category,
   CategoryRule,
@@ -45,7 +45,8 @@ interface ImportViewProps {
   onConfirmImport: (
     items: Transaction[],
     meta: {
-      platform: 'wechat' | 'alipay';
+      platform: 'wechat' | 'alipay' | 'bank';
+      bankName?: string;
       fileName: string;
       skippedCount: number;
       existingRefundOffsets?: ExistingRefundOffset[];
@@ -98,7 +99,10 @@ export const ImportView: React.FC<ImportViewProps> = ({
   const [rememberRuleOnEdit, setRememberRuleOnEdit] = useState<boolean>(true);
   const [ruleKeywordDraft, setRuleKeywordDraft] = useState<string>('');
   const [showGuide, setShowGuide] = useState<boolean>(false);
-  const [guideTab, setGuideTab] = useState<'wechat' | 'alipay'>('wechat');
+  const [guideTab, setGuideTab] = useState<'wechat' | 'alipay' | 'bank'>('wechat');
+  const [bankGuideId, setBankGuideId] = useState<
+    'cmb' | 'icbc' | 'ccb' | 'abc' | 'boc' | 'other'
+  >('cmb');
 
   const categoryMap = useMemo(
     () => new Map(categories.map((c) => [c.id, c])),
@@ -239,13 +243,21 @@ export const ImportView: React.FC<ImportViewProps> = ({
     }
   };
 
-  const handleLoadSample = (platform: 'wechat' | 'alipay') => {
-    const csv = platform === 'wechat' ? SAMPLE_WECHAT_CSV : SAMPLE_ALIPAY_CSV;
+  const handleLoadSample = (platform: 'wechat' | 'alipay' | 'bank') => {
+    const csv =
+      platform === 'wechat'
+        ? SAMPLE_WECHAT_CSV
+        : platform === 'alipay'
+        ? SAMPLE_ALIPAY_CSV
+        : SAMPLE_BANK_CSV;
     const fileName =
       platform === 'wechat'
         ? '微信支付账单(20261201-20261225)_示例.csv'
-        : 'alipay_record_20261225_示例.csv';
-    const encoding = platform === 'wechat' ? 'UTF-8' : 'GB18030 / GBK (示例)';
+        : platform === 'alipay'
+        ? 'alipay_record_20261225_示例.csv'
+        : '招商银行交易流水_20261225_示例.csv';
+    const encoding =
+      platform === 'wechat' ? 'UTF-8' : platform === 'alipay' ? 'GB18030 / GBK (示例)' : 'UTF-8 (银行示例)';
     const result = parseBillText(csv, fileName, transactions, customRules, categories, encoding);
     handleAfterLocalParse(result, 'selected');
   };
@@ -430,7 +442,13 @@ export const ImportView: React.FC<ImportViewProps> = ({
     onConfirmImport(
       toImport,
       {
-        platform: preview.platform === 'wechat' ? 'wechat' : 'alipay',
+        platform:
+          preview.platform === 'wechat'
+            ? 'wechat'
+            : preview.platform === 'alipay'
+            ? 'alipay'
+            : 'bank',
+        bankName: preview.bankName,
         fileName: preview.fileName,
         skippedCount: preview.items.length - toImport.length,
         existingRefundOffsets: preview.matchedExistingRefunds,
@@ -460,6 +478,8 @@ export const ImportView: React.FC<ImportViewProps> = ({
                       ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
                       : preview.platform === 'alipay'
                       ? 'bg-blue-500/15 text-blue-600 dark:text-blue-400'
+                      : preview.platform === 'bank'
+                      ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
                       : 'bg-slate-200 text-slate-600'
                   }`}
                 >
@@ -467,6 +487,8 @@ export const ImportView: React.FC<ImportViewProps> = ({
                     ? '微信支付账单'
                     : preview.platform === 'alipay'
                     ? '支付宝账单'
+                    : preview.platform === 'bank'
+                    ? `${preview.bankName || '银行卡'}账单`
                     : '未识别格式'}
                 </span>
                 <span className="text-[11px] text-slate-400">{preview.encoding}</span>
@@ -1016,150 +1038,139 @@ export const ImportView: React.FC<ImportViewProps> = ({
 
   // ==================== 默认导账入口页 ====================
   return (
-    <div className="flex flex-col gap-3.5 pb-6">
-      <div className="flex items-center justify-between">
+    <div className="flex flex-col gap-3 pb-6">
+      <div className="flex items-center justify-between gap-2">
         <div>
-          <h2 className="text-lg font-bold text-slate-900 dark:text-white">智能导入账单</h2>
-          <p className="text-xs text-slate-400 mt-0.5">
-            自动识别微信支付与支付宝消费类别（饮食、穿搭等）
+          <h2 className="text-lg font-bold text-slate-900 dark:text-white tracking-tight">导入账单</h2>
+          <p className="text-[11px] text-slate-400 mt-0.5">
+            支持微信、支付宝及各大银行流水自动归类
           </p>
         </div>
-      </div>
-
-      {/* 隐私保障提示条 */}
-      <div className="flex items-center gap-2 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 px-3.5 py-2.5 text-emerald-700 dark:text-emerald-300 text-xs">
-        <ShieldCheck className="w-4 h-4 shrink-0" />
-        <span className="font-medium">
-          100% 本地浏览器解析，账单文件绝不上传任何服务器
+        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-[10px] font-semibold shrink-0">
+          <ShieldCheck className="w-3 h-3" />
+          <span>本地解析</span>
         </span>
       </div>
 
-      {/* 当已有账单中存在缺商品明细的记录（如拼多多先用后付）时高亮提示 */}
-      {unclearExistingCount > 0 && (
-        <div className="bg-violet-500/10 dark:bg-violet-500/15 border border-violet-500/25 rounded-[22px] p-4 space-y-2.5">
-          <div className="flex items-start justify-between gap-2">
-            <div>
-              <div className="flex items-center gap-1.5 text-xs font-bold text-violet-950 dark:text-violet-100">
-                <Camera className="w-4 h-4 text-violet-600 dark:text-violet-400" />
-                <span>有 {unclearExistingCount} 笔账单缺少商品明细</span>
-              </div>
-              <p className="text-[11px] text-violet-700/80 dark:text-violet-300/80 mt-1 leading-relaxed">
-                例如微信里的「拼多多先用后付」未展示具体商品。现在可以上传拼多多订单截图或录屏视频，让视觉 AI 自动识别商品并回填分类。
-              </p>
-            </div>
+      {/* 主上传卡片（内置示例体验底栏，减少卡片堆叠） */}
+      <div className="bg-white dark:bg-[#131620] rounded-[24px] border border-slate-200/70 dark:border-white/[0.07] overflow-hidden shadow-xs">
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            setIsDragging(true);
+          }}
+          onDragLeave={() => setIsDragging(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setIsDragging(false);
+            handleFiles(e.dataTransfer.files);
+          }}
+          onClick={() => fileInputRef.current?.click()}
+          className={`p-5 text-center transition-colors cursor-pointer ${
+            isDragging
+              ? 'bg-slate-50 dark:bg-white/[0.05]'
+              : 'hover:bg-slate-50/50 dark:hover:bg-white/[0.02]'
+          }`}
+        >
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".csv,.xlsx,.xls,.txt"
+            className="hidden"
+            onChange={(e) => handleFiles(e.target.files)}
+          />
+          <div className="w-11 h-11 rounded-2xl bg-slate-900 dark:bg-white text-white dark:text-slate-950 mx-auto flex items-center justify-center shadow-sm">
+            <Upload className="w-5 h-5" />
           </div>
-          <button
-            type="button"
-            onClick={onOpenOrderEnrich}
-            className="w-full h-10 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition-transform"
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            <span>上传截图 / 视频 · 视觉 AI 补全识别</span>
-          </button>
+          <h3 className="text-sm font-bold text-slate-900 dark:text-white mt-3">
+            {parsing ? '正在解析并智能识别分类...' : '选择账单文件（CSV / Excel）'}
+          </h3>
+          <p className="text-[11px] text-slate-400 mt-1">
+            自动识别编码与字段 · 银行卡充值与转出自动过滤
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-1.5 mt-3">
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-emerald-500/10 text-emerald-700 dark:text-emerald-400">
+              <FileSpreadsheet className="w-3 h-3" />
+              微信支付
+            </span>
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-blue-500/10 text-blue-700 dark:text-blue-400">
+              <FileSpreadsheet className="w-3 h-3" />
+              支付宝
+            </span>
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-amber-500/12 text-amber-700 dark:text-amber-300">
+              <FileSpreadsheet className="w-3 h-3" />
+              各大银行卡
+            </span>
+          </div>
         </div>
-      )}
 
-      {/* 文件拖拽/点击上传卡片 */}
-      <div
-        onDragOver={(e) => {
-          e.preventDefault();
-          setIsDragging(true);
-        }}
-        onDragLeave={() => setIsDragging(false)}
-        onDrop={(e) => {
-          e.preventDefault();
-          setIsDragging(false);
-          handleFiles(e.dataTransfer.files);
-        }}
-        onClick={() => fileInputRef.current?.click()}
-        className={`bg-white dark:bg-[#131620] rounded-[24px] p-6 border-2 border-dashed text-center transition-all cursor-pointer ${
-          isDragging
-            ? 'border-slate-900 dark:border-white bg-slate-50 dark:bg-white/[0.04]'
-            : 'border-slate-200 dark:border-white/[0.12] hover:border-slate-400 dark:hover:border-white/[0.25]'
-        }`}
-      >
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept=".csv,.xlsx,.xls,.txt"
-          className="hidden"
-          onChange={(e) => handleFiles(e.target.files)}
-        />
-        <div className="w-12 h-12 rounded-2xl bg-slate-900 dark:bg-white text-white dark:text-slate-950 mx-auto flex items-center justify-center shadow-sm">
-          <Upload className="w-5 h-5" />
-        </div>
-        <h3 className="text-sm font-bold text-slate-900 dark:text-white mt-3">
-          {parsing ? '正在解析并智能识别分类...' : '点击选择微信 / 支付宝账单文件'}
-        </h3>
-        <p className="text-xs text-slate-400 mt-1 leading-relaxed">
-          支持微信 <span className="font-semibold text-slate-600 dark:text-slate-300">.csv / .xlsx</span> 与支付宝{' '}
-          <span className="font-semibold text-slate-600 dark:text-slate-300">.csv (自动兼容 GBK)</span>
-        </p>
-        <div className="flex items-center justify-center gap-2 mt-3">
-          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-500/12 text-emerald-600 dark:text-emerald-400">
-            <FileSpreadsheet className="w-3 h-3" />
-            微信支付
-          </span>
-          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-blue-500/12 text-blue-600 dark:text-blue-400">
-            <FileSpreadsheet className="w-3 h-3" />
-            支付宝
-          </span>
+        {/* 一键体验模拟账单紧凑底栏 */}
+        <div className="px-4 py-2.5 bg-slate-50/80 dark:bg-white/[0.025] border-t border-slate-100 dark:border-white/[0.06] flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1 text-[11px] text-slate-400 shrink-0">
+            <Sparkles className="w-3 h-3 text-amber-500" />
+            <span>先体验示例</span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => handleLoadSample('wechat')}
+              className="px-2.5 h-7 rounded-lg bg-emerald-500/12 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 font-semibold text-[11px] transition-colors cursor-pointer"
+            >
+              微信
+            </button>
+            <button
+              type="button"
+              onClick={() => handleLoadSample('alipay')}
+              className="px-2.5 h-7 rounded-lg bg-blue-500/12 hover:bg-blue-500/20 text-blue-700 dark:text-blue-300 font-semibold text-[11px] transition-colors cursor-pointer"
+            >
+              支付宝
+            </button>
+            <button
+              type="button"
+              onClick={() => handleLoadSample('bank')}
+              className="px-2.5 h-7 rounded-lg bg-amber-500/15 hover:bg-amber-500/22 text-amber-800 dark:text-amber-300 font-semibold text-[11px] transition-colors cursor-pointer"
+            >
+              招行
+            </button>
+          </div>
         </div>
       </div>
 
-      {/* 常驻便捷入口：即使当前没有缺明细账单，也可在「导入」页随时手动打开视觉 AI 上传截图/录屏 */}
-      {unclearExistingCount === 0 && (
-        <div className="bg-white dark:bg-[#131620] rounded-[22px] p-4 border border-slate-200/70 dark:border-white/[0.07] flex items-center justify-between gap-3">
-          <div className="flex items-start gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-violet-500/12 text-violet-600 dark:text-violet-400 flex items-center justify-center shrink-0">
-              <Camera className="w-4.5 h-4.5" />
-            </div>
-            <div className="min-w-0">
-              <div className="text-xs font-bold text-slate-900 dark:text-white">
-                视觉 AI 订单补全（截图 / 录屏）
-              </div>
-              <p className="text-[11px] text-slate-400 mt-0.5 leading-snug">
-                当有拼多多先用后付缺明细时会自动提醒，也可点右侧随时上传测试
-              </p>
-            </div>
+      {/* 视觉 AI 订单补全统一入口（有缺明细时高亮计数，平时保持清爽待命） */}
+      <div
+        className={`rounded-[22px] p-3.5 border flex items-center justify-between gap-3 ${
+          unclearExistingCount > 0
+            ? 'bg-violet-500/10 dark:bg-violet-500/15 border-violet-500/25'
+            : 'bg-white dark:bg-[#131620] border-slate-200/70 dark:border-white/[0.07]'
+        }`}
+      >
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-9 h-9 rounded-xl bg-violet-500/12 text-violet-600 dark:text-violet-400 flex items-center justify-center shrink-0">
+            <Camera className="w-4 h-4" />
           </div>
-          <button
-            type="button"
-            onClick={onOpenOrderEnrich}
-            className="px-3 h-9 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-semibold shrink-0 cursor-pointer active:scale-95 transition-transform"
-          >
-            上传识别
-          </button>
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                截图 / 视频 AI 补全订单
+              </span>
+              {unclearExistingCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-violet-600 text-white shrink-0">
+                  {unclearExistingCount} 笔待补
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] text-slate-400 mt-0.5 truncate">
+              专治拼多多先用后付等缺商品名的账单
+            </p>
+          </div>
         </div>
-      )}
-
-      {/* 一键导入模拟账单体验区 */}
-      <div className="bg-white dark:bg-[#131620] rounded-[22px] p-4 border border-slate-200/70 dark:border-white/[0.07] space-y-2.5">
-        <div className="flex items-center gap-1.5">
-          <Sparkles className="w-4 h-4 text-amber-500" />
-          <h3 className="text-xs font-bold text-slate-900 dark:text-white">
-            手头暂时没有账单文件？一键体验自动识别
-          </h3>
-        </div>
-        <p className="text-[11px] text-slate-400 leading-relaxed">
-          内置真实格式的微信与支付宝模拟账单（含优衣库/ZARA 穿搭、淘宝半身裙纠偏、瑞幸/海底捞饮食、美团单车出行、退款与不计收支过滤）。
-        </p>
-        <div className="grid grid-cols-2 gap-2 pt-0.5">
-          <button
-            type="button"
-            onClick={() => handleLoadSample('wechat')}
-            className="h-10 rounded-xl bg-emerald-500/12 hover:bg-emerald-500/18 text-emerald-700 dark:text-emerald-300 font-semibold text-xs transition-colors cursor-pointer"
-          >
-            体验微信示例账单
-          </button>
-          <button
-            type="button"
-            onClick={() => handleLoadSample('alipay')}
-            className="h-10 rounded-xl bg-blue-500/12 hover:bg-blue-500/18 text-blue-700 dark:text-blue-300 font-semibold text-xs transition-colors cursor-pointer"
-          >
-            体验支付宝示例账单
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={onOpenOrderEnrich}
+          className="px-3 h-8 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-[11px] font-semibold shrink-0 cursor-pointer active:scale-95 transition-transform"
+        >
+          {unclearExistingCount > 0 ? '去补全' : '上传识别'}
+        </button>
       </div>
 
       {/* 如何导出教程折叠卡片 */}
@@ -1172,7 +1183,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
           <div className="flex items-center gap-2">
             <AlertCircle className="w-4 h-4 text-slate-400" />
             <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
-              如何从手机导出微信 / 支付宝账单？
+              如何导出微信 / 支付宝 / 银行卡账单？
             </span>
           </div>
           {showGuide ? (
@@ -1207,6 +1218,17 @@ export const ImportView: React.FC<ImportViewProps> = ({
               >
                 支付宝步骤
               </button>
+              <button
+                type="button"
+                onClick={() => setGuideTab('bank')}
+                className={`px-3 py-1 rounded-[10px] text-xs font-semibold cursor-pointer ${
+                  guideTab === 'bank'
+                    ? 'bg-white dark:bg-slate-800 text-amber-600 dark:text-amber-400 shadow-2xs'
+                    : 'text-slate-500'
+                }`}
+              >
+                银行卡步骤
+              </button>
             </div>
 
             {guideTab === 'wechat' ? (
@@ -1216,13 +1238,104 @@ export const ImportView: React.FC<ImportViewProps> = ({
                 <li>选择账单时间范围并填写邮箱，收到邮件后用微信提供的密码解压 ZIP</li>
                 <li>将解压得到的 <code className="font-semibold">.csv</code> 或 <code className="font-semibold">.xlsx</code> 文件在此处导入即可</li>
               </ol>
-            ) : (
+            ) : guideTab === 'alipay' ? (
               <ol className="text-xs text-slate-600 dark:text-slate-300 space-y-1.5 list-decimal pl-4 leading-relaxed">
                 <li>打开支付宝 → 我的 → 账单 → 右上角「···」</li>
                 <li>点击「开具交易流水证明」→ 选择「用于个人对账」</li>
                 <li>选择时间范围并填写邮箱，用支付宝通知里的解压密码解压压缩包</li>
                 <li>将里面的 <code className="font-semibold">.csv</code> 文件直接导入，App 会自动转码中文防乱码</li>
               </ol>
+            ) : (
+              <div className="space-y-2.5">
+                {/* 银行选择小标签 */}
+                <div className="flex flex-wrap gap-1.5">
+                  {(
+                    [
+                      ['cmb', '招商银行'],
+                      ['icbc', '工商银行'],
+                      ['ccb', '建设银行'],
+                      ['abc', '农业银行'],
+                      ['boc', '中国银行'],
+                      ['other', '其他银行'],
+                    ] as [typeof bankGuideId, string][]
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setBankGuideId(id)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
+                        bankGuideId === id
+                          ? 'bg-amber-600 text-white'
+                          : 'bg-slate-100 dark:bg-white/[0.06] text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                {/* 对应银行 App 导出步骤 */}
+                <ol className="text-xs text-slate-600 dark:text-slate-300 space-y-1.5 list-decimal pl-4 leading-relaxed">
+                  {bankGuideId === 'cmb' && (
+                    <>
+                      <li>打开 <strong>招商银行 App</strong> → 点顶部搜索框搜 <strong>「流水打印」</strong>（或：我的 → 银行卡 → 选对应卡 → 交易明细 → 右上角导出/打印）</li>
+                      <li>选择时间范围与导出格式：<strong>优先选 Excel / CSV（建议带交易对手信息）</strong>，不要选 PDF</li>
+                      <li>勾选 <strong>「导出到邮箱」</strong>，收到文件并解压（若有密码按招行短信/页面提示输入）</li>
+                      <li>回到「轻账」选择解压出的 <code className="font-semibold">.xlsx / .csv</code> 文件直接导入</li>
+                    </>
+                  )}
+                  {bankGuideId === 'icbc' && (
+                    <>
+                      <li>打开 <strong>中国工商银行 App</strong> → 顶部搜索 <strong>「历史明细打印」</strong>（或：我的 → 我的账户 → 选卡 → 查询明细 → 打印/导出）</li>
+                      <li>选择起止日期、币种，文件类型 <strong>务必选 Excel (.xls / .xlsx) 或 CSV</strong>（PDF 暂不支持）</li>
+                      <li>填写邮箱接收并解压（若有密码请按工行页面提示输入解压密码）</li>
+                      <li>在「轻账」导入该表格，会自动识别 <strong>工商银行</strong> 及收入/支出/紧凑日期</li>
+                    </>
+                  )}
+                  {bankGuideId === 'ccb' && (
+                    <>
+                      <li>打开 <strong>中国建设银行 App</strong> → 顶部搜索 <strong>「活期账户交易明细申请」</strong>（或：我的 → 账户 → 活期明细 → 导出/打印）</li>
+                      <li>选择查询时间段与邮箱地址，<strong>格式选 Excel / CSV</strong>（如仅提供压缩包请先解压）</li>
+                      <li>查收邮件下载明细表并保存至手机文件管理</li>
+                      <li>回到「轻账」选择该文件即可自动解析分类</li>
+                    </>
+                  )}
+                  {bankGuideId === 'abc' && (
+                    <>
+                      <li>打开 <strong>中国农业银行 App</strong> → 顶部搜索 <strong>「明细导出 / 电子回单 / 流水打印」</strong>（或：我的账户 → 查询明细 → 右上角更多 → 导出）</li>
+                      <li>设定时间范围，<strong>优先选择 Excel (.xls / .xlsx) 或 CSV 格式</strong> 并发送至邮箱</li>
+                      <li>下载并解压文件（如有加密压缩包，按农行短信密码解压）</li>
+                      <li>回到「轻账」点击上传，自动识别 <strong>农业银行</strong> 流水</li>
+                    </>
+                  )}
+                  {bankGuideId === 'boc' && (
+                    <>
+                      <li>打开 <strong>中国银行 App</strong> → 顶部搜索 <strong>「交易流水打印 / 明细导出」</strong>（或：账户管理 → 选卡 → 交易明细 → 导出/打印）</li>
+                      <li>选择起止时间，格式选 <strong>Excel 或 CSV</strong> 并提交发送到邮箱</li>
+                      <li>收到邮件下载保存到手机（如为加密 ZIP 先解压出表格）</li>
+                      <li>回到「轻账」上传表格，自动识别 <strong>中国银行</strong> 及收支方向</li>
+                    </>
+                  )}
+                  {bankGuideId === 'other' && (
+                    <>
+                      <li>打开对应手机银行 App（支持 <strong>交行 / 邮储 / 浦发 / 中信 / 兴业 / 平安 / 广发 / 民生 / 光大 / 华夏 / 北京银行 / 上海银行 / 微众 / 网商银行</strong> 等）</li>
+                      <li>在首页搜索框输入 <strong>「流水导出」「明细导出」「历史明细」或「账单下载」</strong>（各银行改版后路径略有差异，直接搜索最快）</li>
+                      <li>导出时 <strong>优先选 Excel (.xlsx / .xls) 或 CSV</strong>（不要选加密 PDF）</li>
+                      <li>保存到手机或解压后在此上传即可通用识别</li>
+                    </>
+                  )}
+                </ol>
+
+                {/* 通用提示 */}
+                <div className="rounded-xl bg-amber-500/10 border border-amber-500/20 px-3 py-2 text-[11px] text-amber-900 dark:text-amber-200 leading-relaxed space-y-1">
+                  <div>
+                    <strong>小贴士 1（文件格式）：</strong>仅支持 <strong>CSV / XLSX / XLS</strong> 表格；如果银行只给了 PDF，可先在电脑用 WPS / Excel 转为 XLSX 后再导入。
+                  </div>
+                  <div>
+                    <strong>小贴士 2（防重复记账）：</strong>若银行流水里包含「财付通 / 微信支付 / 支付宝」代扣记录且你已导过微信/支付宝账单，导入预览页会自动提醒，取消勾选即可。
+                  </div>
+                </div>
+              </div>
             )}
           </div>
         )}
@@ -1241,13 +1354,19 @@ export const ImportView: React.FC<ImportViewProps> = ({
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5">
                     <span
-                      className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-md ${
+                      className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-md shrink-0 ${
                         entry.platform === 'wechat'
                           ? 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'
-                          : 'bg-blue-500/12 text-blue-600 dark:text-blue-400'
+                          : entry.platform === 'alipay'
+                          ? 'bg-blue-500/12 text-blue-600 dark:text-blue-400'
+                          : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
                       }`}
                     >
-                      {entry.platform === 'wechat' ? '微信' : '支付宝'}
+                      {entry.platform === 'wechat'
+                        ? '微信'
+                        : entry.platform === 'alipay'
+                        ? '支付宝'
+                        : entry.bankName || '银行卡'}
                     </span>
                     <span className="font-medium text-slate-700 dark:text-slate-200 truncate">
                       {entry.fileName}

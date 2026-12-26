@@ -182,11 +182,11 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
   const isCurrentMonth = selectedMonth === getCurrentMonthString();
 
   return (
-    <div className="flex flex-col gap-3.5 pb-6">
-      {/* 顶部月度概览卡片 */}
-      <div className="bg-white dark:bg-[#131620] rounded-[24px] p-4 border border-slate-200/70 dark:border-white/[0.07] shadow-xs">
-        <div className="flex items-center justify-between mb-3">
-          <div className="flex items-center gap-1">
+    <div className="flex flex-col gap-3 pb-6">
+      {/* 顶部月度概览卡片（极简双栏排版，减少顶部高度） */}
+      <div className="bg-white dark:bg-[#131620] rounded-[24px] px-4 py-3.5 border border-slate-200/70 dark:border-white/[0.07] shadow-xs">
+        <div className="flex items-center justify-between mb-2.5">
+          <div className="flex items-center gap-0.5">
             <button
               type="button"
               onClick={() => onChangeMonth(shiftMonth(selectedMonth, -1))}
@@ -220,117 +220,119 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
           <button
             type="button"
             onClick={onToggleTheme}
-            className="w-8 h-8 rounded-xl bg-slate-100/90 dark:bg-white/[0.07] text-slate-600 dark:text-slate-300 flex items-center justify-center cursor-pointer"
+            className="w-7 h-7 rounded-xl bg-slate-100/90 dark:bg-white/[0.07] text-slate-600 dark:text-slate-300 flex items-center justify-center cursor-pointer"
             aria-label="切换深浅色主题"
             title="切换深浅色主题"
           >
-            {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            {isDark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
           </button>
         </div>
 
-        <div>
-          <div className="text-xs text-slate-400 font-medium">本月支出</div>
-          <div className="text-[30px] leading-tight font-bold tracking-tight tabular-nums text-slate-900 dark:text-white mt-0.5">
-            <span className="text-lg font-semibold mr-1 text-slate-400">¥</span>
-            {formatCompactNumber(monthSummary.expense)}
-          </div>
-        </div>
-
-        <div className="grid grid-cols-2 gap-3 mt-3 pt-3 border-t border-slate-100 dark:border-white/[0.06]">
-          <div>
-            <div className="text-[11px] text-slate-400">本月收入</div>
-            <div className="text-sm font-semibold tabular-nums text-emerald-600 dark:text-emerald-400 mt-0.5">
-              ¥{formatCompactNumber(monthSummary.income)}
+        <div className="flex items-end justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-[11px] text-slate-400 font-medium">本月支出</div>
+            <div className="text-[28px] leading-tight font-bold tracking-tight tabular-nums text-slate-900 dark:text-white mt-0.5 truncate">
+              <span className="text-base font-semibold mr-0.5 text-slate-400">¥</span>
+              {formatCompactNumber(monthSummary.expense)}
             </div>
           </div>
-          <div>
-            <div className="text-[11px] text-slate-400">月度结余</div>
-            <div className="text-sm font-semibold tabular-nums text-slate-700 dark:text-slate-200 mt-0.5">
-              {monthSummary.balance >= 0 ? '+' : '-'}¥{formatCompactNumber(monthSummary.balance)}
+
+          <div className="flex items-center gap-3.5 shrink-0 pb-0.5">
+            <div className="text-right">
+              <div className="text-[10px] text-slate-400">收入</div>
+              <div className="text-xs font-semibold tabular-nums text-emerald-600 dark:text-emerald-400 mt-0.5">
+                ¥{formatCompactNumber(monthSummary.income)}
+              </div>
+            </div>
+            <div className="w-px h-6 bg-slate-100 dark:bg-white/[0.08]" />
+            <div className="text-right">
+              <div className="text-[10px] text-slate-400">结余</div>
+              <div className="text-xs font-semibold tabular-nums text-slate-700 dark:text-slate-200 mt-0.5">
+                {monthSummary.balance >= 0 ? '+' : '-'}¥{formatCompactNumber(Math.abs(monthSummary.balance))}
+              </div>
             </div>
           </div>
         </div>
       </div>
 
-      {/* 当本月存在待确认账单时，直接在首页展示一键 AI 识别入口（无需先翻找筛选） */}
-      {monthSummary.needsReview > 0 && !onlyNeedsReview && (
-        <div className="rounded-[20px] bg-indigo-500/10 dark:bg-indigo-500/15 border border-indigo-500/20 px-3.5 py-2.5 flex items-center justify-between gap-2.5">
+      {/* 合并后的极简 AI 提醒胶囊（待确认与缺明细合一，不再堆叠占屏） */}
+      {((monthSummary.needsReview > 0 && !onlyNeedsReview) || unclearBillsCount > 0) && (
+        <div className="rounded-2xl bg-indigo-500/[0.08] dark:bg-indigo-500/[0.14] border border-indigo-500/20 px-3 py-2 flex items-center justify-between gap-2">
           <button
             type="button"
             onClick={() => {
-              setOnlyRefunded(false);
-              setOnlyNeedsReview(true);
-            }}
-            className="flex items-start gap-2 min-w-0 text-left flex-1 cursor-pointer"
-          >
-            <AlertCircle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
-            <div className="min-w-0">
-              <div className="text-xs font-bold text-slate-900 dark:text-white">
-                本月有 {monthSummary.needsReview} 笔待确认账单
-              </div>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                点此查看明细，或直接一键交给 AI 智能归类
-              </div>
-            </div>
-          </button>
-          <button
-            type="button"
-            disabled={aiClassifying}
-            onClick={() => {
-              const monthPending = monthTransactions.filter((t) => isPendingReviewBill(t));
-              const textTargets = monthPending.filter((t) => !isUnclearBill(t));
-              if (textTargets.length > 0) {
-                void onAIClassifyPending(textTargets);
+              if (monthSummary.needsReview > 0) {
+                setOnlyRefunded(false);
+                setOnlyNeedsReview(true);
               } else {
                 onOpenOrderEnrich();
               }
             }}
-            className="px-3 h-8 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-[11px] font-semibold flex items-center gap-1 shrink-0 active:scale-95 transition-transform cursor-pointer"
+            className="flex items-center gap-2 min-w-0 text-left flex-1 cursor-pointer"
           >
-            {aiClassifying ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
+            <span className="w-6 h-6 rounded-lg bg-indigo-600/12 dark:bg-indigo-400/15 text-indigo-600 dark:text-indigo-300 flex items-center justify-center shrink-0">
               <Sparkles className="w-3.5 h-3.5" />
-            )}
-            <span>{aiClassifying ? '识别中...' : 'AI 识别'}</span>
-          </button>
-        </div>
-      )}
-
-      {/* 仅当存在缺少商品明细的账单（如拼多多先用后付）时，才提示上传截图用视觉 AI 识别 */}
-      {unclearBillsCount > 0 && (
-        <div className="rounded-[20px] bg-violet-500/10 dark:bg-violet-500/15 border border-violet-500/20 px-3.5 py-3 flex items-center justify-between gap-2.5">
-          <div className="flex items-start gap-2 min-w-0">
-            <Sparkles className="w-4 h-4 text-violet-600 dark:text-violet-400 shrink-0 mt-0.5" />
+            </span>
             <div className="min-w-0">
-              <div className="text-xs font-bold text-violet-950 dark:text-violet-100">
-                发现 {unclearBillsCount} 笔账单未显示商品明细
-              </div>
-              <div className="text-[11px] text-violet-700/80 dark:text-violet-300/80 truncate">
-                如拼多多先用后付，上传订单截图即可视觉 AI 自动归类
+              <div className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
+                {monthSummary.needsReview > 0 && !onlyNeedsReview
+                  ? `${monthSummary.needsReview} 笔待确认`
+                  : ''}
+                {monthSummary.needsReview > 0 && !onlyNeedsReview && unclearBillsCount > 0
+                  ? ' · '
+                  : ''}
+                {unclearBillsCount > 0 ? `${unclearBillsCount} 笔缺明细` : ''}
               </div>
             </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => onOpenOrderEnrich()}
-            className="px-3 h-8 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-[11px] font-semibold flex items-center gap-1 shrink-0 active:scale-95 transition-transform cursor-pointer"
-          >
-            <Camera className="w-3.5 h-3.5" />
-            <span>AI 识别</span>
           </button>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {monthSummary.needsReview > 0 && !onlyNeedsReview && (
+              <button
+                type="button"
+                disabled={aiClassifying}
+                onClick={() => {
+                  const monthPending = monthTransactions.filter((t) => isPendingReviewBill(t));
+                  const textTargets = monthPending.filter((t) => !isUnclearBill(t));
+                  if (textTargets.length > 0) {
+                    void onAIClassifyPending(textTargets);
+                  } else {
+                    onOpenOrderEnrich();
+                  }
+                }}
+                className="px-2.5 h-7 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-[11px] font-semibold flex items-center gap-1 active:scale-95 transition-transform cursor-pointer"
+              >
+                {aiClassifying ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : (
+                  <Sparkles className="w-3 h-3" />
+                )}
+                <span>{aiClassifying ? '识别中' : 'AI 归类'}</span>
+              </button>
+            )}
+            {unclearBillsCount > 0 && (
+              <button
+                type="button"
+                onClick={() => onOpenOrderEnrich()}
+                className="px-2.5 h-7 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-[11px] font-semibold flex items-center gap-1 active:scale-95 transition-transform cursor-pointer"
+              >
+                <Camera className="w-3 h-3" />
+                <span>截图补全</span>
+              </button>
+            )}
+          </div>
         </div>
       )}
 
       {/* 搜索与筛选区 */}
       <div className="space-y-2">
         <div className="flex items-center gap-2 bg-white dark:bg-[#131620] rounded-2xl px-3 py-2 border border-slate-200/70 dark:border-white/[0.07]">
-          <Search className="w-4 h-4 text-slate-400 shrink-0" />
+          <Search className="w-3.5 h-3.5 text-slate-400 shrink-0" />
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="搜索商户、商品名、分类或备注（如：穿搭、瑞幸）"
+            placeholder="搜索商户、商品、分类或备注"
             className="flex-1 bg-transparent text-xs text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none"
           />
           {searchQuery && (
@@ -419,10 +421,13 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
             </button>
           ))}
 
+          <span className="w-px h-3.5 bg-slate-200 dark:bg-white/[0.1] shrink-0 mx-0.5" />
+
           {(
             [
               ['wechat', '微信'],
               ['alipay', '支付宝'],
+              ['bank', '银行卡'],
               ['manual', '手动'],
             ] as [BillSource, string][]
           ).map(([val, label]) => (
@@ -436,6 +441,8 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                     ? 'bg-emerald-600 text-white'
                     : val === 'alipay'
                     ? 'bg-blue-600 text-white'
+                    : val === 'bank'
+                    ? 'bg-amber-600 text-white'
                     : 'bg-slate-700 text-white'
                   : 'bg-white dark:bg-[#131620] text-slate-600 dark:text-slate-400 border border-slate-200/70 dark:border-white/[0.07]'
               }`}
@@ -615,10 +622,12 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                                 ? 'text-emerald-600 dark:text-emerald-400'
                                 : tx.source === 'alipay'
                                 ? 'text-blue-600 dark:text-blue-400'
+                                : tx.source === 'bank'
+                                ? 'text-amber-600 dark:text-amber-400'
                                 : 'text-slate-400'
                             }`}
                           >
-                            {getSourceLabel(tx.source)}
+                            {getSourceLabel(tx.source, tx.bankName)}
                           </span>
                           <span>·</span>
                           <span className="tabular-nums shrink-0">{tx.time}</span>

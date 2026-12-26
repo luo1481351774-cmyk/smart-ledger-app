@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Calendar, Check, Delete, FileText, X } from 'lucide-react';
+import { Calendar, Check, ChevronDown, ChevronUp, Delete, FileText, Search, X } from 'lucide-react';
 import { BillSource, Category, Transaction, TransactionType } from '../types/ledger';
 import { getCurrentTimeString, getTodayDateString } from '../utils/format';
 import { triggerHaptic } from '../utils/nativeBridge';
@@ -8,6 +8,7 @@ import { CategoryIcon } from './CategoryIcon';
 interface QuickAddSheetProps {
   open: boolean;
   categories: Category[];
+  transactions?: Transaction[];
   onClose: () => void;
   onSave: (tx: Omit<Transaction, 'id'>) => void;
 }
@@ -33,6 +34,7 @@ function evaluateExpression(expr: string): number {
 export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
   open,
   categories,
+  transactions = [],
   onClose,
   onSave,
 }) => {
@@ -42,14 +44,40 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
   const [note, setNote] = useState<string>('');
   const [date, setDate] = useState<string>(() => getTodayDateString());
   const [source, setSource] = useState<BillSource>('manual');
+  const [showAllCats, setShowAllCats] = useState(false);
+  const [catQuery, setCatQuery] = useState('');
 
-  const typedCategories = useMemo(
-    () => categories.filter((c) => c.type === type),
-    [categories, type]
-  );
+  // 按历史使用频次置顶常用分类，减少 30+ 分类翻找成本
+  const typedCategories = useMemo(() => {
+    const freq = new Map<string, number>();
+    for (let i = 0; i < transactions.length; i++) {
+      const tx = transactions[i];
+      if (tx.type === type) {
+        freq.set(tx.categoryId, (freq.get(tx.categoryId) || 0) + 1);
+      }
+    }
+    const list = categories.filter((c) => c.type === type);
+    return list
+      .map((cat, idx) => ({ cat, idx, count: freq.get(cat.id) || 0 }))
+      .sort((a, b) => (b.count !== a.count ? b.count - a.count : a.idx - b.idx))
+      .map((item) => item.cat);
+  }, [categories, transactions, type]);
 
   const activeCategory =
     typedCategories.find((c) => c.id === selectedCatId) || typedCategories[0];
+
+  const visibleCategories = useMemo(() => {
+    const q = catQuery.trim().toLowerCase();
+    if (q) {
+      return typedCategories.filter((c) => c.name.toLowerCase().includes(q));
+    }
+    if (showAllCats || typedCategories.length <= 10) return typedCategories;
+    const top10 = typedCategories.slice(0, 10);
+    if (activeCategory && !top10.some((c) => c.id === activeCategory.id)) {
+      return [activeCategory, ...top10.slice(0, 9)];
+    }
+    return top10;
+  }, [typedCategories, catQuery, showAllCats, activeCategory]);
 
   const hasOperator = /[+-]/.test(expression.slice(1));
 
@@ -57,6 +85,8 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
 
   const handleTypeChange = (nextType: TransactionType) => {
     setType(nextType);
+    setShowAllCats(false);
+    setCatQuery('');
     const firstCat = categories.find((c) => c.type === nextType);
     if (firstCat) setSelectedCatId(firstCat.id);
   };
@@ -165,22 +195,60 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
           <div className="w-8" />
         </div>
 
-        {/* 分类选择网格 */}
-        <div className="px-4 py-3 overflow-y-auto no-scrollbar max-h-[225px]">
-          <div className="grid grid-cols-5 gap-y-3 gap-x-2">
-            {typedCategories.map((cat) => {
+        {/* 分类选择网格（常用置顶 + 折叠展开 + 快捷搜索） */}
+        <div className="px-4 pt-2.5 pb-2 overflow-y-auto no-scrollbar max-h-[235px]">
+          {typedCategories.length > 10 && (
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <div className="flex items-center gap-1.5 flex-1 bg-slate-100/90 dark:bg-white/[0.06] rounded-xl px-2.5 py-1">
+                <Search className="w-3 h-3 text-slate-400 shrink-0" />
+                <input
+                  type="text"
+                  value={catQuery}
+                  onChange={(e) => setCatQuery(e.target.value)}
+                  placeholder="快速找分类（如：游戏、话费）"
+                  className="w-full bg-transparent text-[11px] text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none"
+                />
+                {catQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setCatQuery('')}
+                    className="text-slate-400 hover:text-slate-600 cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+              {!catQuery && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllCats((v) => !v)}
+                  className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 shrink-0 cursor-pointer"
+                >
+                  <span>{showAllCats ? '收起' : `全部(${typedCategories.length})`}</span>
+                  {showAllCats ? (
+                    <ChevronUp className="w-3 h-3" />
+                  ) : (
+                    <ChevronDown className="w-3 h-3" />
+                  )}
+                </button>
+              )}
+            </div>
+          )}
+
+          <div className="grid grid-cols-5 gap-y-2.5 gap-x-2">
+            {visibleCategories.map((cat) => {
               const isSelected = activeCategory?.id === cat.id;
               return (
                 <button
                   key={cat.id}
                   type="button"
                   onClick={() => setSelectedCatId(cat.id)}
-                  className="flex flex-col items-center gap-1.5 group cursor-pointer"
+                  className="flex flex-col items-center gap-1 group cursor-pointer"
                 >
                   <CategoryIcon
                     icon={cat.icon}
                     color={cat.color}
-                    size="md"
+                    size="sm"
                     active={isSelected}
                     className={isSelected ? 'scale-105 shadow-sm' : 'group-active:scale-95'}
                   />
@@ -197,6 +265,11 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
               );
             })}
           </div>
+          {visibleCategories.length === 0 && (
+            <div className="py-4 text-center text-[11px] text-slate-400">
+              未找到匹配「{catQuery}」的分类
+            </div>
+          )}
         </div>
 
         {/* 金额与备注输入区 */}
@@ -244,13 +317,14 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
           </div>
 
           {/* 支付渠道快捷标签 */}
-          <div className="flex items-center gap-1.5 pt-1">
-            <span className="text-[11px] text-slate-400 mr-0.5">渠道</span>
+          <div className="flex items-center gap-1.5 pt-1 overflow-x-auto no-scrollbar">
+            <span className="text-[11px] text-slate-400 mr-0.5 shrink-0">渠道</span>
             {(
               [
-                ['manual', '手动记账'],
-                ['wechat', '微信支付'],
+                ['manual', '手动'],
+                ['wechat', '微信'],
                 ['alipay', '支付宝'],
+                ['bank', '银行卡'],
               ] as [BillSource, string][]
             ).map(([key, label]) => (
               <button

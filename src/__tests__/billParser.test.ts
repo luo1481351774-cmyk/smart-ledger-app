@@ -3,6 +3,7 @@ import * as XLSX from 'xlsx';
 import { DEFAULT_CATEGORIES } from '../data/defaultCategories';
 import {
   SAMPLE_ALIPAY_CSV,
+  SAMPLE_BANK_CSV,
   SAMPLE_PDD_ORDERS_TEXT,
   SAMPLE_WECHAT_CSV,
 } from '../data/sampleBills';
@@ -790,5 +791,84 @@ describe('WeChat Pay & Alipay Bill Parser + Auto-Categorizer', () => {
     expect(clsInc('爸爸', '本月生活费')).toBe('allowance');
     expect(clsInc('招商证券', '股票分红派息')).toBe('dividend');
     expect(clsInc('学校财务处', '国家励志奖学金')).toBe('scholarship');
+  });
+
+  it('parses Chinese bank statements (CMB split cols & ICBC/CCB signed/compact date) with auto-categorization and proxy warning', () => {
+    const cmbRes = parseBillText(
+      SAMPLE_BANK_CSV,
+      '招商银行交易流水_20261225.csv',
+      [],
+      [],
+      DEFAULT_CATEGORIES
+    );
+    expect(cmbRes.platform).toBe('bank');
+    expect(cmbRes.bankName).toBe('招商银行');
+    expect(cmbRes.items.length).toBe(7);
+
+    const byTitle = (kw: string) =>
+      cmbRes.items.find((i) => i.title.includes(kw) || (i.product || '').includes(kw));
+
+    expect(byTitle('工资')?.type).toBe('income');
+    expect(byTitle('工资')?.categoryId).toBe('salary');
+    expect(byTitle('瑞幸')?.type).toBe('expense');
+    expect(byTitle('瑞幸')?.categoryId).toBe('food');
+    expect(byTitle('中石化')?.categoryId).toBe('car');
+    expect(byTitle('万科物业')?.categoryId).toBe('housing');
+    expect(byTitle('朝朝宝')?.isNeutral).toBe(true);
+    expect(byTitle('朝朝宝')?.selected).toBe(false);
+    expect(byTitle('星巴克')?.type).toBe('income');
+    // 提醒用户包含财付通/微信支付代扣流水避免重复计算
+    expect(cmbRes.warnings.some((w) => w.includes('代扣'))).toBe(true);
+
+    // 工商/建设银行常见「紧凑日期 YYYYMMDD + 正负号单列金额 + 摘要/对方户名」格式
+    const icbcCsv = `中国工商银行借记卡账户历史明细
+交易日期,摘要,交易金额,账户余额,对方户名
+20261224,顺丰速运寄件,-23.00,15000.00,顺丰速运有限公司
+20261223,股票分红派息,+520.00,15023.00,招商证券
+`;
+    const icbcRes = parseBillText(icbcCsv, 'icbc_202612.csv', [], [], DEFAULT_CATEGORIES);
+    expect(icbcRes.platform).toBe('bank');
+    expect(icbcRes.bankName).toBe('工商银行');
+    expect(icbcRes.items).toHaveLength(2);
+    const sf = icbcRes.items.find((i) => i.merchant?.includes('顺丰'));
+    expect(sf?.date).toBe('2026-12-24');
+    expect(sf?.type).toBe('expense');
+    expect(sf?.amount).toBe(23);
+    expect(sf?.categoryId).toBe('shipping');
+    const div = icbcRes.items.find((i) => (i.product || '').includes('分红'));
+    expect(div?.type).toBe('income');
+    expect(div?.categoryId).toBe('dividend');
+
+    // 银行卡「充值 / 转出 / 提现」默认过滤不计入；但加油卡/话费/游戏等真实消费充值应保留
+    const bankTopupCsv = `招商银行交易流水
+交易日期,交易时间,收入,支出,余额,交易类型,交易摘要,对手信息
+2026-12-25,10:00:00,,500.00,10000.00,充值,微信零钱充值,财付通
+2026-12-24,11:00:00,,2000.00,10500.00,转账转出,跨行转出,张三
+2026-12-23,12:00:00,,100.00,12500.00,充值,手机话费充值,中国移动
+2026-12-22,13:00:00,,300.00,12600.00,充值,加油卡充值,中石化
+`;
+    const topupRes = parseBillText(bankTopupCsv, 'cmb_topup.csv', [], [], DEFAULT_CATEGORIES);
+    const findRow = (kw: string) => topupRes.items.find((i) => (i.product || '').includes(kw));
+    expect(findRow('微信零钱充值')?.isNeutral).toBe(true);
+    expect(findRow('微信零钱充值')?.selected).toBe(false);
+    expect(findRow('跨行转出')?.isNeutral).toBe(true);
+    expect(findRow('跨行转出')?.selected).toBe(false);
+    expect(findRow('手机话费充值')?.isNeutral).toBe(false);
+    expect(findRow('手机话费充值')?.selected).toBe(true);
+    expect(findRow('手机话费充值')?.categoryId).toBe('telecom');
+    expect(findRow('加油卡充值')?.isNeutral).toBe(false);
+    expect(findRow('加油卡充值')?.selected).toBe(true);
+    expect(findRow('加油卡充值')?.categoryId).toBe('car');
+  });
+
+  it('classifies phone bill recharges accurately into telecom without digital clashes', () => {
+    const classify = (merchant: string, product: string) =>
+      categorizeTransaction({ type: 'expense', merchant, product }, [], DEFAULT_CATEGORIES);
+
+    expect(classify('淘宝平台商户', '手机话费快充100元').categoryId).toBe('telecom');
+    expect(classify('联通网上营业厅', '话费充值50元').categoryId).toBe('telecom');
+    expect(classify('中国移动', '10086话费慢充').categoryId).toBe('telecom');
+    expect(classify('中国电信', '电信宽带费').categoryId).toBe('telecom');
+    expect(classify('京东自营', '小米10000mAh移动电源快充充电宝').categoryId).toBe('digital');
   });
 });

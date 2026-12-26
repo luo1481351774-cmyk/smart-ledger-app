@@ -88,6 +88,7 @@ export function computePeriodStats(
   const sourceBreakdown: Record<BillSource, number> = {
     wechat: 0,
     alipay: 0,
+    bank: 0,
     manual: 0,
   };
 
