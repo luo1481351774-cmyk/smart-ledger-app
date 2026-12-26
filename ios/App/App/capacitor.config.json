@@ -1,0 +1,24 @@
+{
+	"appId": "com.smartledger.app",
+	"appName": "轻账",
+	"webDir": "dist",
+	"plugins": {
+		"CapacitorHttp": {
+			"enabled": true
+		},
+		"StatusBar": {
+			"overlaysWebView": false
+		}
+	},
+	"android": {
+		"allowMixedContent": true,
+		"adjustMarginsForEdgeToEdge": "force"
+	},
+	"packageClassList": [
+		"AppPlugin",
+		"FilesystemPlugin",
+		"HapticsPlugin",
+		"SharePlugin",
+		"StatusBarPlugin"
+	]
+}

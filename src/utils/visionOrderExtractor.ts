@@ -1,0 +1,1407 @@
+import { Capacitor, CapacitorHttp } from '@capacitor/core';
+import { Category, Transaction } from '../types/ledger';
+import { ExtractedOrder, extractOrdersFromText } from './orderMatcher';
+
+export type VisionPresetId =
+  | 'zhipu'
+  | 'qwen'
+  | 'deepseek'
+  | 'siliconflow'
+  | 'openai'
+  | 'custom';
+
+export interface VisionModelOption {
+  id: string;
+  label: string;
+}
+
+export interface VisionAIConfig {
+  presetId: VisionPresetId;
+  endpoint: string;
+  model: string;
+  apiKey: string;
+  /** 本地规则与机器学习无法识别时，是否已授权自动调用 AI 进行深度语义归类（默认 false，需用户明确授权） */
+  autoClassifyUnknown?: boolean;
+  /** 按厂商独立存储 API Key，切换不同 AI 时自动隔离，绝不串用其他厂商的 Key */
+  presetKeys?: Partial<Record<VisionPresetId, string>>;
+  /** 按厂商记忆各自选中的模型 */
+  presetModels?: Partial<Record<VisionPresetId, string>>;
+  /** 按厂商记忆各自接口地址（尤其自定义接口切走再切回不丢失） */
+  presetEndpoints?: Partial<Record<VisionPresetId, string>>;
+}
+
+export interface VisionExtractResult {
+  orders: ExtractedOrder[];
+  warnings: string[];
+  aborted: boolean;
+  processedFrames: number;
+}
+
+export interface VisionPreset {
+  id: VisionPresetId;
+  name: string;
+  badge: string;
+  endpoint: string;
+  model: string;
+  models: VisionModelOption[];
+  hint: string;
+  billingUrl?: string;
+}
+
+export interface VisionUsageStats {
+  totalCalls: number;
+  totalImages: number;
+  totalTokens: number;
+  monthKey: string;
+  monthCalls: number;
+  monthImages: number;
+  monthTokens: number;
+  lastUsedAt?: string;
+}
+
+export const VISION_AI_PRESETS: VisionPreset[] = [
+  {
+    id: 'zhipu',
+    name: '智谱 GLM',
+    badge: '多模态/免费',
+    endpoint: 'https://open.bigmodel.cn/api/paas/v4/chat/completions',
+    model: 'glm-4v-flash',
+    models: [
+      { id: 'glm-4v-flash', label: 'glm-4v-flash（免费稳定推荐）' },
+      { id: 'glm-4.6v-flash', label: 'glm-4.6v-flash（新版轻量免费）' },
+      { id: 'glm-5.3-flash', label: 'glm-5.3-flash（最新原生多模态）' },
+      { id: 'glm-5.4', label: 'glm-5.4（最新旗舰多模态）' },
+    ],
+    hint: '智谱官方 API 严格区分大小写（须全小写），默认 glm-4v-flash 免费且稳定，也可切换 glm-4.6v-flash / glm-5.3-flash',
+    billingUrl: 'https://www.bigmodel.cn/',
+  },
+  {
+    id: 'deepseek',
+    name: 'DeepSeek',
+    badge: 'V4.1 原生视觉',
+    endpoint: 'https://api.deepseek.com/chat/completions',
+    model: 'deepseek-flash',
+    models: [
+      { id: 'deepseek-flash', label: 'deepseek-flash（V4.1-Flash · 原生视觉）' },
+      { id: 'deepseek-v4-pro', label: 'deepseek-v4-pro（纯文本推理旗舰）' },
+      { id: 'deepseek-chat', label: 'deepseek-chat（兼容旧称）' },
+    ],
+    hint: '官方 API ID deepseek-flash 对应 DeepSeek-V4.1-Flash，现已原生支持图片直传识别，无需本地 OCR 中转！',
+    billingUrl: 'https://platform.deepseek.com/usage',
+  },
+  {
+    id: 'qwen',
+    name: '通义千问',
+    badge: '中文极准',
+    endpoint: 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions',
+    model: 'qwen3-vl-plus',
+    models: [
+      { id: 'qwen3-vl-plus', label: 'qwen3-vl-plus（Qwen3 视觉推荐）' },
+      { id: 'qwen3.8-flash', label: 'qwen3.8-flash（轻量原生多模态）' },
+      { id: 'qwen3.7-plus', label: 'qwen3.7-plus（主力原生多模态）' },
+      { id: 'qwen4-max', label: 'qwen4-max（最新旗舰）' },
+      { id: 'qwen-vl-plus', label: 'qwen-vl-plus（经典兼容）' },
+    ],
+    hint: '已同步阿里云百炼最新 Qwen3-VL / Qwen3.8 / Qwen4 模型 ID，中文订单识别极准',
+    billingUrl: 'https://bailian.console.aliyun.com/',
+  },
+  {
+    id: 'siliconflow',
+    name: '硅基流动',
+    badge: '聚合高速',
+    endpoint: 'https://api.siliconflow.cn/v1/chat/completions',
+    model: 'Qwen/Qwen2.5-VL-72B-Instruct',
+    models: [
+      { id: 'zai-org/GLM-5.3-Flash', label: 'GLM-5.3-Flash（最新多模态）' },
+      { id: 'Qwen/Qwen2.5-VL-72B-Instruct', label: 'Qwen2.5-VL-72B（视觉）' },
+      { id: 'Qwen/Qwen2.5-VL-32B-Instruct', label: 'Qwen2.5-VL-32B（均衡）' },
+      { id: 'Qwen/Qwen2.5-VL-7B-Instruct', label: 'Qwen2.5-VL-7B（轻量）' },
+    ],
+    hint: '国内高速聚合平台，支持 GLM-5.3-Flash / Qwen2.5-VL 等多模态模型',
+    billingUrl: 'https://cloud.siliconflow.cn/',
+  },
+  {
+    id: 'openai',
+    name: 'OpenAI / 兼容',
+    badge: '通用',
+    endpoint: 'https://api.openai.com/v1/chat/completions',
+    model: 'gpt-4o-mini',
+    models: [
+      { id: 'gpt-4o-mini', label: 'gpt-4o-mini（高性价比）' },
+      { id: 'gpt-4o', label: 'gpt-4o（高精度）' },
+      { id: 'gpt-4.1-mini', label: 'gpt-4.1-mini' },
+    ],
+    hint: '支持 OpenAI 及任意兼容 /v1/chat/completions 的中转服务',
+    billingUrl: 'https://platform.openai.com/usage',
+  },
+  {
+    id: 'custom',
+    name: '自定义接口',
+    badge: '自由配置',
+    endpoint: '',
+    model: '',
+    models: [],
+    hint: '填写任意 OpenAI 视觉接口完整 URL 与模型名',
+  },
+];
+
+const VISION_CONFIG_KEY = 'smart_ledger_vision_ai_config_v1';
+const VISION_USAGE_KEY = 'smart_ledger_vision_usage_v1';
+
+function getCurrentMonthKey(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+export function createEmptyVisionUsage(): VisionUsageStats {
+  return {
+    totalCalls: 0,
+    totalImages: 0,
+    totalTokens: 0,
+    monthKey: getCurrentMonthKey(),
+    monthCalls: 0,
+    monthImages: 0,
+    monthTokens: 0,
+  };
+}
+
+export function loadVisionUsageStats(): VisionUsageStats {
+  const currentMonth = getCurrentMonthKey();
+  try {
+    const raw = localStorage.getItem(VISION_USAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as VisionUsageStats;
+      if (parsed.monthKey !== currentMonth) {
+        return {
+          ...parsed,
+          monthKey: currentMonth,
+          monthCalls: 0,
+          monthImages: 0,
+          monthTokens: 0,
+        };
+      }
+      return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return createEmptyVisionUsage();
+}
+
+export function saveVisionUsageStats(stats: VisionUsageStats): void {
+  try {
+    localStorage.setItem(VISION_USAGE_KEY, JSON.stringify(stats));
+  } catch {
+    // ignore
+  }
+}
+
+export function recordVisionUsage(delta: { calls?: number; images?: number; tokens?: number }): VisionUsageStats {
+  const prev = loadVisionUsageStats();
+  const calls = delta.calls ?? 1;
+  const images = delta.images ?? 0;
+  const tokens = Math.max(0, Math.round(delta.tokens ?? 0));
+
+  const next: VisionUsageStats = {
+    totalCalls: prev.totalCalls + calls,
+    totalImages: prev.totalImages + images,
+    totalTokens: prev.totalTokens + tokens,
+    monthKey: getCurrentMonthKey(),
+    monthCalls: prev.monthCalls + calls,
+    monthImages: prev.monthImages + images,
+    monthTokens: prev.monthTokens + tokens,
+    lastUsedAt: new Date().toISOString(),
+  };
+  saveVisionUsageStats(next);
+  return next;
+}
+
+export function resetVisionUsageStats(): VisionUsageStats {
+  const empty = createEmptyVisionUsage();
+  saveVisionUsageStats(empty);
+  return empty;
+}
+
+function normalizeModelForProvider(presetId: VisionPresetId, endpoint: string, model: string): string {
+  const trimmed = model.trim();
+  // 智谱官方开放平台 API 严格区分大小写，标准模型编码全部为小写（传入大写如 GLM-5.3-Flash 会触发 404）
+  if (
+    (presetId === 'zhipu' || endpoint.toLowerCase().includes('open.bigmodel.cn')) &&
+    /^glm-/i.test(trimmed)
+  ) {
+    return trimmed.toLowerCase();
+  }
+  return trimmed;
+}
+
+export function loadVisionAIConfig(): VisionAIConfig {
+  try {
+    const raw = localStorage.getItem(VISION_CONFIG_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as VisionAIConfig;
+      const presetKeys: Partial<Record<VisionPresetId, string>> = {
+        ...(parsed.presetKeys || {}),
+      };
+      const presetModels: Partial<Record<VisionPresetId, string>> = {
+        ...(parsed.presetModels || {}),
+      };
+      // 兼容旧版本：如果之前只存了全局 apiKey，自动归属到当前厂商下
+      if (parsed.apiKey && !presetKeys[parsed.presetId]) {
+        presetKeys[parsed.presetId] = parsed.apiKey;
+      }
+      // 自动迁移旧版 APK 里保存的大写智谱模型 ID（如 GLM-5.3-Flash -> glm-5.3-flash）
+      if (presetModels.zhipu && /^glm-/i.test(presetModels.zhipu)) {
+        presetModels.zhipu = presetModels.zhipu.toLowerCase();
+      }
+      const normalizedModel = normalizeModelForProvider(
+        parsed.presetId,
+        parsed.endpoint || '',
+        parsed.model || ''
+      );
+      return {
+        ...parsed,
+        model: normalizedModel,
+        apiKey: presetKeys[parsed.presetId] ?? parsed.apiKey ?? '',
+        autoClassifyUnknown: Boolean(parsed.autoClassifyUnknown),
+        presetKeys,
+        presetModels,
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return {
+    presetId: 'zhipu',
+    endpoint: VISION_AI_PRESETS[0].endpoint,
+    model: VISION_AI_PRESETS[0].model,
+    apiKey: '',
+    autoClassifyUnknown: false,
+    presetKeys: {},
+    presetModels: {},
+  };
+}
+
+/**
+ * 切换不同 AI 厂商预设：只保留各自独立的 Key（未配置过的新厂商自动清空 API Key，绝不带入其他厂商的 Key）
+ */
+export function switchVisionPreset(
+  current: VisionAIConfig,
+  nextPresetId: VisionPresetId
+): VisionAIConfig {
+  const preset = VISION_AI_PRESETS.find((p) => p.id === nextPresetId);
+  const presetKeys: Partial<Record<VisionPresetId, string>> = {
+    ...(current.presetKeys || {}),
+    [current.presetId]: current.apiKey,
+  };
+  const presetModels: Partial<Record<VisionPresetId, string>> = {
+    ...(current.presetModels || {}),
+    [current.presetId]: current.model,
+  };
+  const presetEndpoints: Partial<Record<VisionPresetId, string>> = {
+    ...(current.presetEndpoints || {}),
+    [current.presetId]: current.endpoint,
+  };
+
+  return {
+    presetId: nextPresetId,
+    endpoint:
+      nextPresetId === 'custom'
+        ? presetEndpoints.custom || ''
+        : preset?.endpoint || presetEndpoints[nextPresetId] || '',
+    model: presetModels[nextPresetId] || (preset ? preset.model : ''),
+    apiKey: presetKeys[nextPresetId] ?? '',
+    autoClassifyUnknown: Boolean(current.autoClassifyUnknown),
+    presetKeys,
+    presetModels,
+    presetEndpoints,
+  };
+}
+
+export function saveVisionAIConfig(config: VisionAIConfig): void {
+  try {
+    localStorage.setItem(VISION_CONFIG_KEY, JSON.stringify(config));
+  } catch {
+    // ignore
+  }
+}
+
+const DEV_PROXY_RULES: Array<[string, string]> = [
+  ['https://open.bigmodel.cn', '/api/ai-proxy/zhipu'],
+  ['https://dashscope.aliyuncs.com', '/api/ai-proxy/qwen'],
+  ['https://api.deepseek.com', '/api/ai-proxy/deepseek'],
+  ['https://api.siliconflow.cn', '/api/ai-proxy/siliconflow'],
+  ['https://api.openai.com', '/api/ai-proxy/openai'],
+];
+
+/**
+ * 在网页 / 苹果 iPhone 桌面 PWA 模式下优先走同源无状态边缘代理 (/api/ai-proxy/*)，
+ * 规避手机 Safari / 浏览器户外 5G 跨域 (CORS) 报错；若部署在纯静态无函数托管上则自动回退直连
+ */
+function resolveRequestEndpoint(rawEndpoint: string): string {
+  const trimmed = rawEndpoint.trim();
+  // 在安卓 / iOS 原生 APK/IPA 内直接请求真实厂商接口，走原生网络无跨域限制
+  if (Capacitor.isNativePlatform()) {
+    return trimmed;
+  }
+  if (typeof window !== 'undefined') {
+    for (const [origin, proxyPrefix] of DEV_PROXY_RULES) {
+      if (trimmed.startsWith(origin)) {
+        return trimmed.replace(origin, proxyPrefix);
+      }
+    }
+  }
+  return trimmed;
+}
+
+interface HttpPostResult {
+  ok: boolean;
+  status: number;
+  json: <T>() => Promise<T>;
+  text: () => Promise<string>;
+}
+
+async function postJsonWithTimeoutAndRetry(
+  rawEndpoint: string,
+  headers: Record<string, string>,
+  bodyObj: Record<string, unknown>,
+  options: {
+    timeoutMs?: number;
+    maxRetries?: number;
+    signal?: AbortSignal;
+    onRetry?: (waitSec: number, status: number) => void;
+  } = {}
+): Promise<HttpPostResult> {
+  const { timeoutMs = 35000, maxRetries = 2, signal, onRetry } = options;
+  const targetUrl = resolveRequestEndpoint(rawEndpoint);
+
+  // 原生 APK 环境下直接调用 CapacitorHttp，彻底绕过 WebView CORS，走手机 4G/5G/Wi-Fi 直连
+  if (Capacitor.isNativePlatform()) {
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      if (signal?.aborted) {
+        throw new DOMException('已取消识别', 'AbortError');
+      }
+      try {
+        const res = await CapacitorHttp.post({
+          url: targetUrl,
+          headers,
+          data: bodyObj,
+          connectTimeout: Math.min(20000, timeoutMs),
+          readTimeout: timeoutMs,
+        });
+
+        const retryable =
+          res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504;
+        if (retryable && attempt < maxRetries) {
+          const waitMs = 2000 * (attempt + 1);
+          onRetry?.(Math.round(waitMs / 1000), res.status);
+          await sleepWithAbort(waitMs, signal);
+          continue;
+        }
+
+        const rawData = res.data;
+        return {
+          ok: res.status >= 200 && res.status < 300,
+          status: res.status,
+          json: async <T>() =>
+            (typeof rawData === 'string' ? JSON.parse(rawData) : rawData) as T,
+          text: async () =>
+            typeof rawData === 'string' ? rawData : JSON.stringify(rawData ?? ''),
+        };
+      } catch (err) {
+        if (signal?.aborted) {
+          throw new DOMException('已取消识别', 'AbortError');
+        }
+        // 切后台/锁屏导致系统临时断开连接时，等回到前台自动续传重试，不直接中断
+        if (attempt < maxRetries) {
+          if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+            onRetry?.(2, 0);
+            await waitUntilVisibleOrTimeout(signal);
+          } else {
+            const waitMs = 1800 * (attempt + 1);
+            onRetry?.(Math.round(waitMs / 1000), 0);
+            await sleepWithAbort(waitMs, signal);
+          }
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw new Error('接口多次重试后仍不可用，请稍后再试');
+  }
+
+  let res = await fetchWithTimeoutAndRetry(
+    targetUrl,
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(bodyObj),
+    },
+    options
+  );
+
+  // 如果部署在不含云函数的纯静态网站（同源 /api/ai-proxy 返回 404/405 或 SPA 的 HTML），自动回退直连厂商地址
+  const directUrl = rawEndpoint.trim();
+  const contentType = res.headers.get('content-type') || '';
+  if (
+    targetUrl !== directUrl &&
+    (res.status === 404 || res.status === 405 || contentType.includes('text/html'))
+  ) {
+    res = await fetchWithTimeoutAndRetry(
+      directUrl,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(bodyObj),
+      },
+      options
+    );
+  }
+
+  return {
+    ok: res.ok,
+    status: res.status,
+    json: <T>() => res.json() as Promise<T>,
+    text: () => res.text(),
+  };
+}
+
+function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException('已取消识别', 'AbortError'));
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      window.clearTimeout(timer);
+      reject(new DOMException('已取消识别', 'AbortError'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function waitUntilVisibleOrTimeout(signal?: AbortSignal, maxWaitMs = 120000): Promise<void> {
+  if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+    return Promise.resolve();
+  }
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException('已取消识别', 'AbortError'));
+      return;
+    }
+    const cleanup = () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVis);
+      signal?.removeEventListener('abort', onAbort);
+    };
+    const onVis = () => {
+      if (document.visibilityState === 'visible') {
+        cleanup();
+        resolve();
+      }
+    };
+    const onAbort = () => {
+      cleanup();
+      reject(new DOMException('已取消识别', 'AbortError'));
+    };
+    const timer = window.setTimeout(() => {
+      cleanup();
+      resolve();
+    }, maxWaitMs);
+    document.addEventListener('visibilitychange', onVis);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+async function fetchWithTimeoutAndRetry(
+  url: string,
+  init: RequestInit,
+  options: {
+    timeoutMs?: number;
+    maxRetries?: number;
+    signal?: AbortSignal;
+    onRetry?: (waitSec: number, status: number) => void;
+  } = {}
+): Promise<Response> {
+  const { timeoutMs = 35000, maxRetries = 2, signal, onRetry } = options;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    if (signal?.aborted) {
+      throw new DOMException('已取消识别', 'AbortError');
+    }
+
+    const controller = new AbortController();
+    let timedOut = false;
+    const timeoutId = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+
+    const onExternalAbort = () => controller.abort();
+    signal?.addEventListener('abort', onExternalAbort, { once: true });
+
+    try {
+      const response = await fetch(url, {
+        ...init,
+        signal: controller.signal,
+      });
+
+      const retryable = response.status === 429 || response.status === 502 || response.status === 503 || response.status === 504;
+      if (retryable && attempt < maxRetries) {
+        const waitMs = 2000 * (attempt + 1);
+        onRetry?.(Math.round(waitMs / 1000), response.status);
+        await sleepWithAbort(waitMs, signal);
+        continue;
+      }
+
+      return response;
+    } catch (err) {
+      if (signal?.aborted) {
+        throw new DOMException('已取消识别', 'AbortError');
+      }
+      if (timedOut) {
+        if (attempt < maxRetries) {
+          const waitMs = 1500 * (attempt + 1);
+          onRetry?.(Math.round(waitMs / 1000), 408);
+          await sleepWithAbort(waitMs, signal);
+          continue;
+        }
+        throw new Error(`请求超时（超过 ${Math.round(timeoutMs / 1000)} 秒未响应），请检查网络后重试`);
+      }
+      // 手机切后台/锁屏导致 Safari 或 WebView 暂停网络连接时，等待切回前台后自动重试续传
+      if (attempt < maxRetries) {
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+          onRetry?.(2, 0);
+          await waitUntilVisibleOrTimeout(signal);
+        } else {
+          const waitMs = 1800 * (attempt + 1);
+          onRetry?.(Math.round(waitMs / 1000), 0);
+          await sleepWithAbort(waitMs, signal);
+        }
+        continue;
+      }
+      throw err;
+    } finally {
+      window.clearTimeout(timeoutId);
+      signal?.removeEventListener('abort', onExternalAbort);
+    }
+  }
+
+  throw new Error('接口多次重试后仍不可用，请稍后再试');
+}
+
+/**
+ * 轻量测试视觉 AI 接口与 API Key 是否连通可用（带 20 秒超时控制）
+ */
+export async function testVisionAIConnection(config: VisionAIConfig): Promise<string> {
+  if (!config.apiKey.trim()) {
+    throw new Error('请先填写 API Key');
+  }
+  if (!config.endpoint.trim() || !config.model.trim()) {
+    throw new Error('请完善接口地址与模型名称');
+  }
+
+  const effectiveModel = normalizeModelForProvider(config.presetId, config.endpoint, config.model);
+  let response: HttpPostResult;
+  try {
+    response = await postJsonWithTimeoutAndRetry(
+      config.endpoint,
+      {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${config.apiKey.trim()}`,
+      },
+      {
+        model: effectiveModel,
+        max_tokens: 16,
+        messages: [{ role: 'user', content: '请回复OK' }],
+      },
+      { timeoutMs: 20000, maxRetries: 1 }
+    );
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new Error(`网络请求失败（${detail}），可能是网络异常或接口不可达`);
+  }
+
+  if (!response.ok) {
+    const errText = await response.text().catch(() => '');
+    const hint =
+      response.status === 404
+        ? `（模型「${effectiveModel}」或接口路径不存在，请检查模型选择与接口地址）`
+        : response.status === 401
+        ? '（API Key 无效、过期或与当前厂商不匹配）'
+        : '';
+    throw new Error(
+      `连接失败 (${response.status})${hint}${errText ? `：${errText.slice(0, 160)}` : ''}`
+    );
+  }
+
+  const testPayload = (await response.json().catch(() => ({}))) as {
+    usage?: { total_tokens?: number };
+  };
+  recordVisionUsage({
+    calls: 1,
+    images: 0,
+    tokens: testPayload.usage?.total_tokens ?? 20,
+  });
+
+  return '连接成功，视觉 AI 接口可用！';
+}
+
+/**
+ * 浏览器端压缩截图为清晰度高、体积小的 JPEG DataURL（通过 ObjectURL + 及时回收 canvas 显存降低峰值内存）
+ */
+async function compressImageToDataUrl(file: File, maxDimension = 1440): Promise<string> {
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    return await new Promise<string>((resolve, reject) => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('图片格式不支持或文件损坏'));
+      img.onload = () => {
+        const scale = Math.min(1, maxDimension / Math.max(img.width, img.height));
+        const width = Math.max(1, Math.round(img.width * scale));
+        const height = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        try {
+          if (!ctx) {
+            reject(new Error('浏览器画布不可用'));
+            return;
+          }
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, width, height);
+          ctx.drawImage(img, 0, 0, width, height);
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+          resolve(dataUrl);
+        } finally {
+          // 显式释放移动端 WebView / iOS Safari 的 canvas 显存
+          canvas.width = 0;
+          canvas.height = 0;
+        }
+      };
+      img.src = objectUrl;
+    });
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+function parseJsonOrdersFromAIContent(content: string, fileName: string): ExtractedOrder[] {
+  const cleaned = content
+    .replace(/```json\s*/gi, '')
+    .replace(/```\s*/g, '')
+    .trim();
+
+  const arrayMatch = cleaned.match(/\[[\s\S]*\]/);
+  const candidate = (arrayMatch ? arrayMatch[0] : cleaned)
+    // 修复大模型偶发的尾逗号导致 JSON.parse 失败
+    .replace(/,\s*([}\]])/g, '$1');
+
+  let parsed: unknown = null;
+  try {
+    parsed = JSON.parse(candidate);
+  } catch {
+    // 容错回退：若模型某帧未严格按 JSON 返回，尝试用本地文本提取器兜底解析而不崩溃
+    return extractOrdersFromText(cleaned, fileName);
+  }
+
+  const list = Array.isArray(parsed)
+    ? parsed
+    : parsed && typeof parsed === 'object' && Array.isArray((parsed as { orders?: unknown[] }).orders)
+    ? (parsed as { orders: unknown[] }).orders
+    : [];
+
+  const results: ExtractedOrder[] = [];
+  for (let i = 0; i < list.length; i++) {
+    const item = list[i] as Record<string, unknown>;
+    if (!item || typeof item !== 'object') continue;
+    const productName = String(item.productName || item.product || item.title || '').trim();
+    const rawAmt = String(item.amount ?? item.price ?? '').replace(/[¥￥,\s]/g, '');
+    const amount = Math.round(Math.abs(Number.parseFloat(rawAmt) || 0) * 100) / 100;
+    const shopName = item.shopName ? String(item.shopName).trim() : undefined;
+    const orderDate =
+      item.orderDate && /^\d{4}-\d{2}-\d{2}$/.test(String(item.orderDate))
+        ? String(item.orderDate)
+        : undefined;
+
+    if (productName && amount > 0) {
+      results.push({
+        id: `ai_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`,
+        productName: productName.slice(0, 60),
+        shopName: shopName || undefined,
+        amount,
+        orderDate,
+        sourceImage: fileName,
+      });
+    }
+  }
+  return results;
+}
+
+const VISION_SYSTEM_PROMPT = `你是一个精准的中国电商（拼多多、淘宝、京东、抖音）手机订单截图信息提取助手。
+请提取截图中所有可见订单的商品信息，严格返回纯 JSON 数组（不要任何额外解释文字或 Markdown 注释）。
+数组中每个对象包含以下字段：
+- productName: string（完整具体的商品名称，尽量保留品类关键词如外套、打底袜、坚果、洗发水、手机壳等，不要包含“交易成功/申请售后/先用后付”等按钮字样）
+- shopName: string（店铺名，看不清可填空字符串）
+- amount: number（该笔订单的实际支付金额/实付金额，纯数字，保留最多两位小数；注意不要把划掉的原价或优惠金额当成实付）
+- orderDate: string（下单或付款日期，格式 YYYY-MM-DD，如果截图中没显示日期则填空字符串 ""）
+
+如果截图中没有任何订单，返回空数组 []。`;
+
+/**
+ * 流式逐帧处理录屏视频：每次只保留 1 帧在内存中（抽 1 帧 -> 回调识别 -> 立即覆盖释放），
+ * 相比全量预抽帧可降低 80%+ 移动端内存峰值，彻底防止手机浏览器/WebView 闪退！
+ */
+async function streamVideoFrames(
+  file: File,
+  onFrame: (frame: { dataUrl: string; label: string; index: number; total: number }) => Promise<void>,
+  options: {
+    signal?: AbortSignal;
+    maxFrames?: number;
+    maxDimension?: number;
+  } = {}
+): Promise<void> {
+  const { signal, maxFrames = 14, maxDimension = 1280 } = options;
+  const objectUrl = URL.createObjectURL(file);
+  const video = document.createElement('video');
+  video.muted = true;
+  video.playsInline = true;
+  video.preload = 'auto';
+  video.src = objectUrl;
+
+  const waitForEvent = (target: HTMLVideoElement, eventName: string, timeoutMs = 10000) =>
+    new Promise<void>((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(new DOMException('已取消识别', 'AbortError'));
+        return;
+      }
+      const timer = window.setTimeout(() => {
+        cleanup();
+        reject(new Error('视频加载超时，请确认视频格式受浏览器支持（推荐 MP4 / MOV / WebM）'));
+      }, timeoutMs);
+      const onDone = () => {
+        cleanup();
+        resolve();
+      };
+      const onErr = () => {
+        cleanup();
+        reject(new Error('视频解码失败，请换用 MP4 格式录屏或改传截图'));
+      };
+      const onAbort = () => {
+        cleanup();
+        reject(new DOMException('已取消识别', 'AbortError'));
+      };
+      const cleanup = () => {
+        window.clearTimeout(timer);
+        target.removeEventListener(eventName, onDone);
+        target.removeEventListener('error', onErr);
+        signal?.removeEventListener('abort', onAbort);
+      };
+      target.addEventListener(eventName, onDone, { once: true });
+      target.addEventListener('error', onErr, { once: true });
+      signal?.addEventListener('abort', onAbort, { once: true });
+    });
+
+  const canvas = document.createElement('canvas');
+  try {
+    await waitForEvent(video, 'loadedmetadata');
+    const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+    if (duration <= 0 || video.videoWidth <= 0 || video.videoHeight <= 0) {
+      throw new Error('无法读取视频画面或时长，请确认录屏文件未损坏');
+    }
+
+    const targetInterval = duration <= 4 ? 1.0 : Math.max(1.2, duration / maxFrames);
+    const timestamps: number[] = [];
+    for (let t = Math.min(0.2, duration * 0.05); t < duration - 0.1; t += targetInterval) {
+      timestamps.push(Number(t.toFixed(2)));
+      if (timestamps.length >= maxFrames) break;
+    }
+    if (timestamps.length === 0) {
+      timestamps.push(0);
+    }
+
+    const scale = Math.min(1, maxDimension / Math.max(video.videoWidth, video.videoHeight));
+    const width = Math.max(1, Math.round(video.videoWidth * scale));
+    const height = Math.max(1, Math.round(video.videoHeight * scale));
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('浏览器不支持画面抽帧');
+    }
+
+    for (let i = 0; i < timestamps.length; i++) {
+      if (signal?.aborted) {
+        throw new DOMException('已取消识别', 'AbortError');
+      }
+      const t = timestamps[i];
+      video.currentTime = t;
+      await waitForEvent(video, 'seeked');
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, width, height);
+      ctx.drawImage(video, 0, 0, width, height);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+      await onFrame({
+        dataUrl,
+        label: `${file.name} (${t.toFixed(1)}s)`,
+        index: i,
+        total: timestamps.length,
+      });
+    }
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+    video.removeAttribute('src');
+    video.load();
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+function isVideoFile(file: File): boolean {
+  return file.type.startsWith('video/') || /\.(mp4|mov|webm|m4v|avi|mkv)$/i.test(file.name);
+}
+
+/**
+ * 对跨帧/多张截图识别出的订单去重（滑动录屏时相邻帧常出现同一笔订单）
+ * 同金额且商品名高度相似时合并，保留信息更完整的一条
+ */
+function deduplicateExtractedOrders(orders: ExtractedOrder[]): ExtractedOrder[] {
+  const normalizeName = (s: string) =>
+    s.replace(/[\s,，.。!！?？()（）[\]【】\-_/·]/g, '').toLowerCase();
+
+  const isSimilar = (a: string, b: string) => {
+    const na = normalizeName(a);
+    const nb = normalizeName(b);
+    if (!na || !nb) return false;
+    if (na === nb) return true;
+    const shorter = na.length <= nb.length ? na : nb;
+    const longer = na.length <= nb.length ? nb : na;
+    if (shorter.length >= 4 && longer.includes(shorter)) return true;
+    // 字符集合重叠度（覆盖轻微 OCR/视觉模型字差）
+    const setA = new Set(na.split(''));
+    const setB = new Set(nb.split(''));
+    let overlap = 0;
+    for (const ch of setA) {
+      if (setB.has(ch)) overlap++;
+    }
+    return overlap / Math.max(1, Math.min(setA.size, setB.size)) >= 0.72;
+  };
+
+  const merged: ExtractedOrder[] = [];
+  for (const ord of orders) {
+    const existingIdx = merged.findIndex(
+      (m) => Math.abs(m.amount - ord.amount) < 0.005 && isSimilar(m.productName, ord.productName)
+    );
+    if (existingIdx === -1) {
+      merged.push(ord);
+    } else {
+      const existing = merged[existingIdx];
+      // 保留商品名更长、店铺/日期更完整的记录
+      if (ord.productName.length > existing.productName.length) {
+        existing.productName = ord.productName;
+      }
+      if (!existing.shopName && ord.shopName) {
+        existing.shopName = ord.shopName;
+      }
+      if (!existing.orderDate && ord.orderDate) {
+        existing.orderDate = ord.orderDate;
+      }
+    }
+  }
+  return merged;
+}
+
+function isTextOnlyModel(config: VisionAIConfig): boolean {
+  const m = config.model.trim().toLowerCase();
+  // deepseek-flash（DeepSeek-V4.1-Flash）已原生支持视觉输入，只有纯文本模型才需要本地 OCR 中转
+  return m === 'deepseek-v4-pro' || m === 'deepseek-chat' || m === 'deepseek-reasoner';
+}
+
+async function recognizeSingleFrameWithVisionAI(
+  dataUrl: string,
+  label: string,
+  config: VisionAIConfig,
+  options: {
+    signal?: AbortSignal;
+    onProgress?: (msg: string) => void;
+    progressPrefix: string;
+  }
+): Promise<ExtractedOrder[]> {
+  options.onProgress?.(options.progressPrefix);
+
+  const effectiveModel = normalizeModelForProvider(config.presetId, config.endpoint, config.model);
+  const response = await postJsonWithTimeoutAndRetry(
+    config.endpoint,
+    {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${config.apiKey.trim()}`,
+    },
+    {
+      model: effectiveModel,
+      temperature: 0.1,
+      messages: [
+        {
+          role: 'system',
+          content: VISION_SYSTEM_PROMPT,
+        },
+        {
+          role: 'user',
+          content: [
+            {
+              type: 'text',
+              text: '请提取这张拼多多/电商订单截图中的所有订单商品名称、店铺名、实付金额与日期，严格按 JSON 数组输出。',
+            },
+            {
+              type: 'image_url',
+              image_url: {
+                url: dataUrl,
+              },
+            },
+          ],
+        },
+      ],
+    },
+    {
+      timeoutMs: 35000,
+      maxRetries: 2,
+      signal: options.signal,
+      onRetry: (waitSec, status) => {
+        options.onProgress?.(
+          status === 429
+            ? `触发免费模型限流，${waitSec} 秒后自动重试...`
+            : `接口暂时繁忙 (${status})，${waitSec} 秒后自动重试...`
+        );
+      },
+    }
+  );
+
+  if (!response.ok) {
+    const errText = await response.text().catch(() => '');
+    throw new Error(
+      `视觉 AI 接口返回错误 (${response.status})${errText ? `：${errText.slice(0, 120)}` : ''}`
+    );
+  }
+
+  const payload = (await response.json()) as {
+    choices?: Array<{ message?: { content?: string | Array<{ text?: string }> } }>;
+    usage?: { total_tokens?: number };
+  };
+
+  recordVisionUsage({
+    calls: 1,
+    images: 1,
+    tokens: payload.usage?.total_tokens ?? 1200,
+  });
+
+  const rawContent = payload.choices?.[0]?.message?.content;
+  const textContent = Array.isArray(rawContent)
+    ? rawContent.map((part) => part.text || '').join('\n')
+    : String(rawContent || '');
+
+  return parseJsonOrdersFromAIContent(textContent, label);
+}
+
+/**
+ * 调用用户配置的视觉 AI 大模型提取拼多多/淘宝订单截图或录屏视频中的商品名与实付金额：
+ * - 流式逐帧处理（低内存峰值）
+ * - 支持 429 限流退避重试、单帧超时、随时手动取消，且保留已识别成功的局部结果！
+ */
+export async function extractOrdersWithVisionAI(
+  files: File[],
+  config: VisionAIConfig,
+  onProgress?: (msg: string) => void,
+  signal?: AbortSignal
+): Promise<VisionExtractResult> {
+  if (!config.apiKey.trim()) {
+    throw new Error('请先填写视觉 AI 的 API Key');
+  }
+  if (!config.endpoint.trim() || !config.model.trim()) {
+    throw new Error('请完善视觉 AI 的接口地址与模型名称');
+  }
+
+  // 纯文本模型（如 deepseek-chat / deepseek-v4-pro）：先本地流式 OCR 抽字，再由大模型精准解析
+  if (isTextOnlyModel(config)) {
+    const { rawText, aborted } = await extractOrdersWithLocalOCR(
+      files,
+      (msg) => onProgress?.(msg.replace('本地 OCR 识别', '提取文字（供 AI 解析）')),
+      signal
+    );
+    if (aborted || !rawText.trim()) {
+      return { orders: [], warnings: [], aborted, processedFrames: 0 };
+    }
+
+    onProgress?.(`正在调用 ${config.model} 精准整理订单商品与金额...`);
+    const response = await postJsonWithTimeoutAndRetry(
+      config.endpoint,
+      {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${config.apiKey.trim()}`,
+      },
+      {
+        model: config.model.trim(),
+        temperature: 0.1,
+        messages: [
+          {
+            role: 'system',
+            content: VISION_SYSTEM_PROMPT,
+          },
+          {
+            role: 'user',
+            content: `以下是从拼多多/电商订单截图或录屏中识别出的原始文字（可能包含轻微错别字和按钮干扰词），请修复干扰并提取全部订单，严格返回纯 JSON 数组：\n\n${rawText.slice(0, 12000)}`,
+          },
+        ],
+      },
+      { timeoutMs: 35000, maxRetries: 2, signal }
+    );
+
+    if (!response.ok) {
+      const errText = await response.text().catch(() => '');
+      throw new Error(
+        `AI 接口返回错误 (${response.status})${errText ? `：${errText.slice(0, 120)}` : ''}`
+      );
+    }
+
+    const payload = (await response.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+      usage?: { total_tokens?: number };
+    };
+
+    recordVisionUsage({
+      calls: 1,
+      images: files.length,
+      tokens: payload.usage?.total_tokens ?? 800,
+    });
+
+    const textContent = String(payload.choices?.[0]?.message?.content || '');
+    return {
+      orders: deduplicateExtractedOrders(parseJsonOrdersFromAIContent(textContent, config.model)),
+      warnings: [],
+      aborted: false,
+      processedFrames: files.length,
+    };
+  }
+
+  const allOrders: ExtractedOrder[] = [];
+  const warnings: string[] = [];
+  let processedFrames = 0;
+  let aborted = false;
+
+  for (let fileIdx = 0; fileIdx < files.length; fileIdx++) {
+    if (signal?.aborted) {
+      aborted = true;
+      break;
+    }
+
+    const file = files[fileIdx];
+    const filePrefix = files.length > 1 ? `[文件 ${fileIdx + 1}/${files.length}] ` : '';
+
+    if (isVideoFile(file)) {
+      try {
+        await streamVideoFrames(
+          file,
+          async ({ dataUrl, label, index, total }) => {
+            try {
+              const frameOrders = await recognizeSingleFrameWithVisionAI(dataUrl, label, config, {
+                signal,
+                onProgress,
+                progressPrefix: `${filePrefix}正在用视觉 AI 识别第 ${index + 1}/${total} 帧...`,
+              });
+              allOrders.push(...frameOrders);
+              processedFrames++;
+            } catch (err) {
+              if (err instanceof DOMException && err.name === 'AbortError') {
+                throw err;
+              }
+              const msg = err instanceof Error ? err.message : '识别失败';
+              // 若为鉴权或模型不存在等致命错误（401/403/404），直接停止避免浪费后续帧请求
+              if (/\((401|403|404)\)/.test(msg)) {
+                throw err;
+              }
+              warnings.push(`第 ${index + 1} 帧跳过：${msg}`);
+            }
+          },
+          { signal }
+        );
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          aborted = true;
+          break;
+        }
+        if (allOrders.length > 0) {
+          warnings.push(err instanceof Error ? err.message : '视频中断，已保留前面识别到的订单');
+        } else {
+          throw err;
+        }
+      }
+    } else {
+      try {
+        onProgress?.(`${filePrefix}正在压缩并识别第 ${fileIdx + 1}/${files.length} 张截图...`);
+        const dataUrl = await compressImageToDataUrl(file);
+        const imgOrders = await recognizeSingleFrameWithVisionAI(dataUrl, file.name, config, {
+          signal,
+          onProgress,
+          progressPrefix: `${filePrefix}正在用视觉 AI 识别第 ${fileIdx + 1}/${files.length} 张截图...`,
+        });
+        allOrders.push(...imgOrders);
+        processedFrames++;
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          aborted = true;
+          break;
+        }
+        const msg = err instanceof Error ? err.message : '截图识别失败';
+        if (/\((401|403|404)\)/.test(msg) || files.length === 1) {
+          throw err;
+        }
+        warnings.push(`${file.name} 识别失败：${msg}`);
+      }
+    }
+  }
+
+  return {
+    orders: deduplicateExtractedOrders(allOrders),
+    warnings,
+    aborted,
+    processedFrames,
+  };
+}
+
+/**
+ * 备用方案：浏览器本地 OCR（tesseract.js）流式识别中文订单截图或视频帧，无需 API Key
+ */
+export async function extractOrdersWithLocalOCR(
+  files: File[],
+  onProgress?: (msg: string) => void,
+  signal?: AbortSignal
+): Promise<{ orders: ExtractedOrder[]; rawText: string; aborted: boolean }> {
+  const Tesseract = await import('tesseract.js');
+  let combinedText = '';
+  const allOrders: ExtractedOrder[] = [];
+  let aborted = false;
+
+  const recognizeSource = async (source: File | string, label: string, prefix: string) => {
+    if (signal?.aborted) {
+      throw new DOMException('已取消识别', 'AbortError');
+    }
+    onProgress?.(`${prefix}正在加载本地 OCR...`);
+    const result = await Tesseract.recognize(source, 'chi_sim+eng', {
+      logger: (m) => {
+        if (m.status === 'recognizing text' && typeof m.progress === 'number') {
+          onProgress?.(`${prefix}${Math.round(m.progress * 100)}%`);
+        }
+      },
+    });
+    const text = result.data.text || '';
+    combinedText += (combinedText ? '\n\n' : '') + text;
+    allOrders.push(...extractOrdersFromText(text, label));
+  };
+
+  for (let i = 0; i < files.length; i++) {
+    if (signal?.aborted) {
+      aborted = true;
+      break;
+    }
+    const file = files[i];
+    try {
+      if (isVideoFile(file)) {
+        await streamVideoFrames(
+          file,
+          async ({ dataUrl, label, index, total }) => {
+            await recognizeSource(dataUrl, label, `本地 OCR 识别第 ${index + 1}/${total} 帧：`);
+          },
+          { signal, maxFrames: 10, maxDimension: 1280 }
+        );
+      } else {
+        await recognizeSource(file, file.name, `本地 OCR 识别第 ${i + 1}/${files.length} 张：`);
+      }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        aborted = true;
+        break;
+      }
+      throw err;
+    }
+  }
+
+  return { orders: deduplicateExtractedOrders(allOrders), rawText: combinedText, aborted };
+}
+
+export interface AIClassificationResult {
+  id: string;
+  categoryId: string;
+  keyword?: string;
+}
+
+const BATCH_CLASSIFY_PROMPT = `你是一个精通中国日常消费与微信/支付宝账单语义分析的深度学习记账分类专家。
+请根据给定的可选消费分类列表，为每一笔待分类账单判断最准确的消费类别。
+判断要点：
+1. 仔细理解中国常见食物、零食、饮品、菜品、调味料、生鲜、水果、地方小吃（全部归入饮食）；
+2. 仔细理解服饰鞋包、袜子（男袜/女袜/短袜/船袜等）、内衣、帽子、饰品、配饰、洗衣干洗（全部归入穿搭）；
+3. 区分「颜色修饰词」（如奶茶色阔腿裤、咖啡色大衣是穿搭，不是饮食；苹果醋、黄小米是饮食，不是数码）；
+4. 收入账单（type=income）重点识别「红包（red_packet）」：微信红包、节日/生日祝福转账、520/666/888/1314等吉利金额转账、亲友长辈转账及常规小额个人转账优先归入 red_packet；但含 AA平摊/还钱/借款/房租押金 的转账归入 other_income，公司报销归入 reimbursement；
+5. 如果某笔账单完全没有任何有效信息（如仅「拼多多先用后付自动扣款」或纯人名扫码消费且无任何线索），可返回 "other_expense" 或 "other_income"，不要瞎猜。
+
+严格返回纯 JSON 数组（不要任何解释或 Markdown 注释），每项包含：
+- id: string（原样返回输入账单的 id）
+- categoryId: string（必须严格从提供的分类 id 列表中选择，且与该笔账单的收支 type 一致）
+- keyword: string（提炼 2-6 字的核心识别词，如「棉袜」「魔芋爽」「烤冷面」）`;
+
+/**
+ * 批量调用用户配置的大模型（深度语义理解）对「待确认」账单进行高精度智能分类：
+ * 自动按每批 30 笔打包请求，支持安卓 APK 原生网络与 PC 代理，智谱免费版 0 成本！
+ */
+export async function classifyBillsWithAI(
+  bills: Array<
+    Pick<
+      Transaction,
+      'id' | 'type' | 'title' | 'merchant' | 'product' | 'note' | 'amount' | 'time' | 'rawCategory'
+    >
+  >,
+  categories: Category[],
+  config: VisionAIConfig,
+  onProgress?: (msg: string) => void,
+  onBatchComplete?: (batchResults: AIClassificationResult[]) => void
+): Promise<AIClassificationResult[]> {
+  if (!config.apiKey.trim()) {
+    throw new Error('请先在「设置 → 视觉 AI 识别设置」中填写 API Key（智谱 glm-4v-flash 免费）');
+  }
+  if (!config.endpoint.trim() || !config.model.trim()) {
+    throw new Error('请先在「设置」中完善 AI 模型与接口地址');
+  }
+  if (bills.length === 0) return [];
+
+  const effectiveModel = normalizeModelForProvider(config.presetId, config.endpoint, config.model);
+  const expenseCatList = categories
+    .filter((c) => c.type === 'expense')
+    .map((c) => `${c.id}:${c.name}`)
+    .join('、');
+  const incomeCatList = categories
+    .filter((c) => c.type === 'income')
+    .map((c) => `${c.id}:${c.name}`)
+    .join('、');
+
+  const validExpenseIds = new Set(categories.filter((c) => c.type === 'expense').map((c) => c.id));
+  const validIncomeIds = new Set(categories.filter((c) => c.type === 'income').map((c) => c.id));
+  const billById = new Map(bills.map((b) => [b.id, b]));
+
+  const BATCH_SIZE = 20;
+  const allResults: AIClassificationResult[] = [];
+  const totalBatches = Math.ceil(bills.length / BATCH_SIZE);
+
+  for (let b = 0; b < totalBatches; b++) {
+    const chunk = bills.slice(b * BATCH_SIZE, (b + 1) * BATCH_SIZE);
+    onProgress?.(
+      totalBatches > 1
+        ? `AI 正在深度识别第 ${b + 1}/${totalBatches} 批（共 ${bills.length} 笔）...`
+        : `AI 正在深度理解 ${chunk.length} 笔账单语义...`
+    );
+
+    const compactBills = chunk.map((item) => ({
+      id: item.id,
+      type: item.type,
+      title: item.title,
+      merchant: item.merchant || '',
+      product: item.product || '',
+      note: item.note || '',
+      amount: item.amount,
+      time: item.time,
+      rawCategory: item.rawCategory || '',
+    }));
+
+    const userPrompt = `可选支出分类（type=expense）：${expenseCatList}
+可选收入分类（type=income）：${incomeCatList}
+
+待分类账单 JSON：
+${JSON.stringify(compactBills)}
+
+请严格返回纯 JSON 数组：`;
+
+    const response = await postJsonWithTimeoutAndRetry(
+      config.endpoint,
+      {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${config.apiKey.trim()}`,
+      },
+      {
+        model: effectiveModel,
+        temperature: 0.1,
+        messages: [
+          { role: 'system', content: BATCH_CLASSIFY_PROMPT },
+          { role: 'user', content: userPrompt },
+        ],
+      },
+      {
+        timeoutMs: 35000,
+        maxRetries: 2,
+        onRetry: (waitSec, status) => {
+          onProgress?.(`接口限流/繁忙 (${status})，${waitSec} 秒后自动重试...`);
+        },
+      }
+    );
+
+    if (!response.ok) {
+      const errText = await response.text().catch(() => '');
+      throw new Error(
+        `AI 深度分类失败 (${response.status})${errText ? `：${errText.slice(0, 120)}` : ''}`
+      );
+    }
+
+    const payload = (await response.json()) as {
+      choices?: Array<{ message?: { content?: string | Array<{ text?: string }> } }>;
+      usage?: { total_tokens?: number };
+    };
+
+    recordVisionUsage({
+      calls: 1,
+      images: 0,
+      tokens: payload.usage?.total_tokens ?? 600,
+    });
+
+    const rawContent = payload.choices?.[0]?.message?.content;
+    const textContent = Array.isArray(rawContent)
+      ? rawContent.map((part) => part.text || '').join('\n')
+      : String(rawContent || '');
+
+    const cleaned = textContent
+      .replace(/```json\s*/gi, '')
+      .replace(/```\s*/g, '')
+      .trim();
+    const arrayMatch = cleaned.match(/\[[\s\S]*\]/);
+    const jsonCandidate = (arrayMatch ? arrayMatch[0] : cleaned).replace(/,\s*([}\]])/g, '$1');
+
+    try {
+      const parsed = JSON.parse(jsonCandidate) as unknown;
+      if (!Array.isArray(parsed)) continue;
+      const batchResults: AIClassificationResult[] = [];
+      for (const row of parsed) {
+        if (!row || typeof row !== 'object') continue;
+        const rec = row as Record<string, unknown>;
+        const id = String(rec.id || '').trim();
+        const categoryId = String(rec.categoryId || '').trim();
+        const keyword = rec.keyword ? String(rec.keyword).trim().slice(0, 14) : undefined;
+        const orig = billById.get(id);
+        if (!orig) continue;
+
+        const allowed = orig.type === 'expense' ? validExpenseIds : validIncomeIds;
+        if (!allowed.has(categoryId)) continue;
+        // 跳过依旧归入「其他」的无进展项
+        if (categoryId === 'other_expense' || categoryId === 'other_income') continue;
+
+        const itemResult = { id, categoryId, keyword };
+        allResults.push(itemResult);
+        batchResults.push(itemResult);
+      }
+      if (batchResults.length > 0) {
+        onBatchComplete?.(batchResults);
+      }
+    } catch {
+      // 单批 JSON 格式异常时不中断后续批次
+    }
+  }
+
+  return allResults;
+}

@@ -1,0 +1,582 @@
+import { describe, expect, it } from 'vitest';
+import * as XLSX from 'xlsx';
+import { DEFAULT_CATEGORIES } from '../data/defaultCategories';
+import {
+  SAMPLE_ALIPAY_CSV,
+  SAMPLE_PDD_ORDERS_TEXT,
+  SAMPLE_WECHAT_CSV,
+} from '../data/sampleBills';
+import { CategoryRule, Transaction } from '../types/ledger';
+import { parseBillArrayBuffer, parseBillText } from '../utils/billParser';
+import { buildLocalLearningIndex, categorizeTransaction } from '../utils/categorizer';
+import {
+  extractOrdersFromText,
+  isUnclearBill,
+  matchOrdersToTransactions,
+} from '../utils/orderMatcher';
+import {
+  VISION_AI_PRESETS,
+  switchVisionPreset,
+} from '../utils/visionOrderExtractor';
+import { computePeriodStats } from '../utils/statsEngine';
+
+describe('WeChat Pay & Alipay Bill Parser + Auto-Categorizer', () => {
+  it('parses WeChat Pay CSV accurately, filters neutral/refunded, and categorizes food/fashion/transport', () => {
+    const result = parseBillText(
+      SAMPLE_WECHAT_CSV,
+      'wechat_sample.csv',
+      [],
+      [],
+      DEFAULT_CATEGORIES
+    );
+
+    expect(result.platform).toBe('wechat');
+    expect(result.items.length).toBe(17);
+
+    // 拼多多先用后付（无具体商品名）应标为缺商品明细，不再误归入日用
+    const pddBnpl = result.items.find((i) => i.amount === 68.9);
+    expect(pddBnpl?.matchReason).toBe('missing_detail');
+    expect(pddBnpl?.needsDetail).toBe(true);
+    expect(pddBnpl?.categoryId).toBe('other_expense');
+
+    // 微信单行「已全额退款」应保留并默认勾选，计入支出 ¥0 并标注退款！
+    const refunded = result.items.find((i) => i.merchant?.includes('丝芙兰'));
+    expect(refunded?.isRefunded).toBe(true);
+    expect(refunded?.amount).toBe(0);
+    expect(refunded?.originalAmount).toBe(142);
+    expect(refunded?.selected).toBe(true);
+
+    const neutral = result.items.find((i) => i.merchant?.includes('零钱通'));
+    expect(neutral?.isNeutral).toBe(true);
+    expect(neutral?.selected).toBe(false);
+
+    // 精准分类验证
+    const byMerchant = (kw: string) =>
+      result.items.find((i) => i.merchant?.includes(kw) || i.product?.includes(kw));
+
+    expect(byMerchant('优衣库')?.categoryId).toBe('fashion');
+    expect(byMerchant('得物')?.categoryId).toBe('fashion');
+    expect(byMerchant('瑞幸')?.categoryId).toBe('food');
+    expect(byMerchant('海底捞')?.categoryId).toBe('food');
+    expect(byMerchant('霸王茶姬')?.categoryId).toBe('food');
+    expect(byMerchant('美团外卖')?.categoryId).toBe('food');
+    // 关键边界：美团单车必须识别为交通，不能被泛词「美团」误归为饮食！
+    expect(byMerchant('美团单车')?.categoryId).toBe('transport');
+    expect(byMerchant('深圳地铁')?.categoryId).toBe('transport');
+    expect(byMerchant('老百姓大药房')?.categoryId).toBe('health');
+    expect(byMerchant('Apple服务')?.categoryId).toBe('digital');
+    expect(byMerchant('猫眼电影')?.categoryId).toBe('entertainment');
+    expect(byMerchant('妈妈')?.categoryId).toBe('red_packet');
+    expect(byMerchant('妈妈')?.type).toBe('income');
+
+    // 杂货铺现已能通过线下小店后缀模式自动识别为「日用」
+    const cornerShop = byMerchant('小城街角杂货铺');
+    expect(cornerShop?.categoryId).toBe('daily');
+    expect(cornerShop?.matchReason).toBe('shop_pattern');
+  });
+
+  it('parses Alipay CSV accurately and overrides generic platform categories using product keywords', () => {
+    const result = parseBillText(
+      SAMPLE_ALIPAY_CSV,
+      'alipay_sample.csv',
+      [],
+      [],
+      DEFAULT_CATEGORIES
+    );
+
+    expect(result.platform).toBe('alipay');
+    expect(result.items.length).toBe(15);
+
+    // 购买支出 + 同金额同商户退款流水自动冲抵：购买支出变为 ¥0 且标注退款，独立退款流水自动取消勾选
+    const scarfPurchase = result.items.find(
+      (i) => i.type === 'expense' && i.product?.includes('冬季加厚羊绒围巾')
+    );
+    expect(scarfPurchase?.isRefunded).toBe(true);
+    expect(scarfPurchase?.amount).toBe(0);
+    expect(scarfPurchase?.originalAmount).toBe(50);
+    expect(scarfPurchase?.selected).toBe(true);
+
+    const scarfRefund = result.items.find(
+      (i) => i.type === 'income' && i.product?.includes('退款-冬季加厚羊绒围巾')
+    );
+    expect(scarfRefund?.isPairedRefund).toBe(true);
+    expect(scarfRefund?.selected).toBe(false);
+
+    // 关键纠偏验证：支付宝原生把淘宝半身裙标为「日用百货」，商品说明自动纠偏为「穿搭」
+    const taobaoSkirt = result.items.find((i) => i.product?.includes('百褶半身裙'));
+    expect(taobaoSkirt?.categoryId).toBe('fashion');
+    expect(taobaoSkirt?.title).toContain('百褶半身裙'); // 通用平台商户名自动替换为具体商品标题
+
+    const zara = result.items.find((i) => i.merchant?.includes('ZARA'));
+    expect(zara?.categoryId).toBe('fashion');
+
+    const hema = result.items.find((i) => i.merchant?.includes('盒马'));
+    expect(hema?.categoryId).toBe('food');
+
+    const didi = result.items.find((i) => i.merchant?.includes('滴滴'));
+    expect(didi?.categoryId).toBe('transport');
+
+    const watsons = result.items.find((i) => i.merchant?.includes('屈臣氏'));
+    expect(watsons?.categoryId).toBe('beauty');
+
+    const power = result.items.find((i) => i.merchant?.includes('南方电网'));
+    expect(power?.categoryId).toBe('housing');
+
+    const charger = result.items.find((i) => i.product?.includes('氮化镓充电器'));
+    expect(charger?.categoryId).toBe('digital');
+
+    const catFood = result.items.find((i) => i.product?.includes('猫粮'));
+    expect(catFood?.categoryId).toBe('pet');
+
+    const salary = result.items.find((i) => i.product?.includes('代发工资'));
+    expect(salary?.type).toBe('income');
+    expect(salary?.categoryId).toBe('salary');
+
+    // 余额宝不计收支 & 交易关闭均应自动取消勾选
+    const yeb = result.items.find((i) => i.merchant?.includes('余额宝'));
+    expect(yeb?.isNeutral).toBe(true);
+    expect(yeb?.selected).toBe(false);
+
+    const closed = result.items.find((i) => i.rawStatus === '交易关闭');
+    expect(closed?.isRefundOrClosed).toBe(true);
+    expect(closed?.selected).toBe(false);
+  });
+
+  it('parses real WeChat Pay XLSX binary spreadsheets (including Excel US short dates)', async () => {
+    const rows = [
+      ['微信支付账单明细'],
+      ['微信昵称：[测试用户]'],
+      ['交易时间', '交易类型', '交易对方', '商品', '收/支', '金额(元)', '支付方式', '当前状态', '交易单号', '商户单号', '备注'],
+      ['2026-12-25 10:00:00', '商户消费', '星巴克咖啡', '焦糖玛奇朵', '支出', '¥38.00', '零钱', '支付成功', 'WX_XLSX_001', 'M1', '/'],
+      ['12/25/26 11:30', '商户消费', 'Lululemon官方店', '女士运动瑜伽裤', '支出', '¥750.00', '零钱', '支付成功', 'WX_XLSX_002', 'M2', '/'],
+    ];
+
+    const ws = XLSX.utils.aoa_to_sheet(rows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Sheet1');
+    const out = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
+
+    const result = await parseBillArrayBuffer(
+      out,
+      '微信支付账单.xlsx',
+      [],
+      [],
+      DEFAULT_CATEGORIES
+    );
+
+    expect(result.platform).toBe('wechat');
+    expect(result.encoding).toBe('Excel (XLSX)');
+    expect(result.items.length).toBe(2);
+    expect(result.items.find((i) => i.merchant === '星巴克咖啡')?.categoryId).toBe('food');
+    expect(result.items.find((i) => i.merchant === 'Lululemon官方店')?.categoryId).toBe('fashion');
+    expect(result.items.find((i) => i.merchant === 'Lululemon官方店')?.date).toBe('2026-12-25');
+  });
+
+  it('prioritizes user custom rules over built-in rules and detects duplicate imports', () => {
+    const customRules: CategoryRule[] = [
+      {
+        id: 'r1',
+        keyword: '小城街角杂货铺',
+        categoryId: 'food',
+        type: 'expense',
+        enabled: true,
+        createdAt: new Date().toISOString(),
+      },
+    ];
+
+    const catResult = categorizeTransaction(
+      {
+        type: 'expense',
+        merchant: '小城街角杂货铺',
+        product: '收款方扫码消费',
+      },
+      customRules,
+      DEFAULT_CATEGORIES
+    );
+    expect(catResult.categoryId).toBe('food');
+    expect(catResult.matchReason).toBe('custom_rule');
+
+    // 验证重复导入去重
+    const firstPass = parseBillText(
+      SAMPLE_WECHAT_CSV,
+      'wechat_1.csv',
+      [],
+      customRules,
+      DEFAULT_CATEGORIES
+    );
+    const imported: Transaction[] = firstPass.items
+      .filter((i) => i.selected)
+      .map(({ selected: _s, isDuplicate: _d, isRefundOrClosed: _r, isNeutral: _n, rawStatus: _rs, rawFlow: _rf, confidence: _c, ...tx }) => tx);
+
+    const secondPass = parseBillText(
+      SAMPLE_WECHAT_CSV,
+      'wechat_2.csv',
+      imported,
+      customRules,
+      DEFAULT_CATEGORIES
+    );
+
+    expect(secondPass.stats.duplicateCount).toBe(imported.length);
+    expect(secondPass.items.filter((i) => i.selected).length).toBe(0);
+  });
+
+  it('extracts Pinduoduo orders and backfills WeChat BNPL bills across delayed charge dates with auto-categorization', () => {
+    const wechatParsed = parseBillText(
+      SAMPLE_WECHAT_CSV,
+      'wechat.csv',
+      [],
+      [],
+      DEFAULT_CATEGORIES
+    );
+    const txs: Transaction[] = wechatParsed.items
+      .filter((i) => i.selected)
+      .map(({ selected: _s, isDuplicate: _d, isRefundOrClosed: _r, isNeutral: _n, rawStatus: _rs, rawFlow: _rf, confidence: _c, ...tx }) => tx);
+
+    const unclear = txs.filter((t) => isUnclearBill(t));
+    expect(unclear.length).toBe(2);
+
+    const orders = extractOrdersFromText(SAMPLE_PDD_ORDERS_TEXT);
+    expect(orders.length).toBe(2);
+    expect(orders[0].amount).toBe(68.9);
+    expect(orders[0].productName).toContain('打底袜');
+    expect(orders[1].amount).toBe(29.9);
+    expect(orders[1].productName).toContain('坚果');
+
+    const matched = matchOrdersToTransactions(orders, txs, [], DEFAULT_CATEGORIES);
+    expect(matched.length).toBe(2);
+    // ¥68.90 打底袜 -> 自动对齐 12-24 拼多多先用后付并识别为「穿搭」
+    expect(matched[0].matchedTransactionId).toBeTruthy();
+    expect(matched[0].suggestedCategoryId).toBe('fashion');
+    // ¥29.90 每日坚果 -> 自动对齐 12-23 上海寻梦先用后付并识别为「饮食」
+    expect(matched[1].matchedTransactionId).toBeTruthy();
+    expect(matched[1].suggestedCategoryId).toBe('food');
+  });
+
+  it('isolates API keys and preserves custom endpoints across Vision AI preset switches', () => {
+    const zhipuInitial = {
+      presetId: 'zhipu' as const,
+      endpoint: VISION_AI_PRESETS[0].endpoint,
+      model: 'glm-4v-flash',
+      apiKey: 'zhipu-secret-key',
+      presetKeys: { zhipu: 'zhipu-secret-key' },
+    };
+
+    // 切到通义千问：绝不能残留智谱 Key
+    const qwenState = switchVisionPreset(zhipuInitial, 'qwen');
+    expect(qwenState.presetId).toBe('qwen');
+    expect(qwenState.apiKey).toBe('');
+
+    // 切到自定义接口并填写自定义 URL，再切到 DeepSeek 再切回自定义：自定义 URL 应保留，Key 严格隔离
+    const customState = {
+      ...switchVisionPreset(qwenState, 'custom'),
+      endpoint: 'https://my-proxy.example.com/v1/chat/completions',
+      model: 'my-vision-model',
+      apiKey: 'custom-key-123',
+    };
+    const deepseekState = switchVisionPreset(customState, 'deepseek');
+    expect(deepseekState.apiKey).toBe('');
+    expect(deepseekState.model).toBe('deepseek-flash');
+
+    const backToCustom = switchVisionPreset(deepseekState, 'custom');
+    expect(backToCustom.endpoint).toBe('https://my-proxy.example.com/v1/chat/completions');
+    expect(backToCustom.apiKey).toBe('custom-key-123');
+
+    const backToZhipu = switchVisionPreset(backToCustom, 'zhipu');
+    expect(backToZhipu.apiKey).toBe('zhipu-secret-key');
+
+    // 切换不同 AI 厂商时应保留「本地无法识别时自动授权调用 AI」偏好
+    const authorized = switchVisionPreset({ ...backToZhipu, autoClassifyUnknown: true }, 'deepseek');
+    expect(authorized.autoClassifyUnknown).toBe(true);
+  });
+
+  it('matches cross-import refund rows against previously imported expenses to offset them to 0', () => {
+    const existingExpense: Transaction = {
+      id: 'tx_prev_coat',
+      type: 'expense',
+      amount: 299,
+      categoryId: 'fashion',
+      title: '优衣库官方旗舰店',
+      merchant: '优衣库官方旗舰店',
+      product: '摇粒绒外套',
+      date: '2026-12-10',
+      time: '14:00',
+      timestamp: new Date(2026, 11, 10, 14, 0).getTime(),
+      source: 'wechat',
+      externalId: '420000202612109999',
+    };
+
+    const laterRefundCsv = `微信支付账单明细
+交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注
+2026-12-15 09:20:00,商户消费退款,优衣库官方旗舰店,退款-摇粒绒外套,收入,¥299.00,零钱,已存入零钱,420000202612158888,M_RF_1,/
+`;
+
+    const parsed = parseBillText(
+      laterRefundCsv,
+      'wechat_later_refund.csv',
+      [existingExpense],
+      [],
+      DEFAULT_CATEGORIES
+    );
+
+    expect(parsed.items.length).toBe(1);
+    expect(parsed.items[0].isPairedRefund).toBe(true);
+    expect(parsed.items[0].selected).toBe(false);
+    expect(parsed.matchedExistingRefunds).toHaveLength(1);
+    expect(parsed.matchedExistingRefunds?.[0].transactionId).toBe('tx_prev_coat');
+    expect(parsed.matchedExistingRefunds?.[0].refundAmount).toBe(299);
+  });
+
+  it('handles color-modifier disambiguation, food/digital traps, unseen local shop patterns, and local history learning', () => {
+    const classify = (merchant: string, product: string, history: Transaction[] = []) =>
+      categorizeTransaction(
+        { type: 'expense', merchant, product },
+        [],
+        DEFAULT_CATEGORIES,
+        history.length > 0 ? buildLocalLearningIndex(history) : undefined
+      );
+
+    // 颜色修饰词绝不能把穿搭误判为饮食
+    expect(classify('淘宝平台商户', '2026新款奶茶色显瘦阔腿裤女').categoryId).toBe('fashion');
+    expect(classify('拼多多平台商户', '冬季咖啡色双面呢羊毛大衣').categoryId).toBe('fashion');
+    expect(classify('淘宝平台商户', '夏季牛油果绿碎花连衣裙').categoryId).toBe('fashion');
+
+    // 各类袜子与日常高频食物精准识别
+    expect(classify('淘宝平台商户', '纯棉抗菌防臭男袜5双装').categoryId).toBe('fashion');
+    expect(classify('拼多多平台商户', '秋冬加厚中筒运动袜').categoryId).toBe('fashion');
+    expect(classify('淘宝平台商户', '卫龙魔芋爽香辣素毛肚零食').categoryId).toBe('food');
+    expect(classify('美团', '爆浆可颂牛角包吐司').categoryId).toBe('food');
+    expect(classify('鲜丰水果', '阳光玫瑰青提与草莓').categoryId).toBe('food');
+    expect(classify('街边摊', '烤淀粉肠两根').categoryId).toBe('food');
+
+    // 易误判消歧：苹果醋/小米粥->饮食，猫眼美甲->美妆，手机钢化膜->数码
+    expect(classify('京东自营', '天地壹号苹果醋饮料整箱').categoryId).toBe('food');
+    expect(classify('拼多多平台商户', '山西农家新米黄小米粥专用2斤').categoryId).toBe('food');
+    expect(classify('淘宝平台商户', '纯手工猫眼美甲穿戴甲片短款').categoryId).toBe('beauty');
+    expect(classify('淘宝平台商户', 'iPhone16 防窥钢化膜手机贴膜').categoryId).toBe('digital');
+
+    // 词库未收录的线下小店名称通过正则后缀自动识别
+    expect(classify('阿强秘制粉馆', '扫码付款').categoryId).toBe('food');
+    expect(classify('雅丝时尚发艺', '扫码付款').categoryId).toBe('beauty');
+    expect(classify('康宁社区诊所', '扫码付款').categoryId).toBe('health');
+
+    // 纯个人人名扫码（无任何线索）应标记为待确认 fallback
+    const personalQr = classify('王先生', '扫二维码付款');
+    expect(personalQr.categoryId).toBe('other_expense');
+    expect(personalQr.confidence).toBe('low');
+
+    // 本地历史自学习：用户曾手动将「老王便民小摊」归入饮食后，下次无需规则直接学会
+    const history: Transaction[] = [
+      {
+        id: 'hist_1',
+        type: 'expense',
+        amount: 12,
+        categoryId: 'food',
+        title: '老王便民小摊',
+        merchant: '老王便民小摊',
+        date: '2026-12-20',
+        time: '08:15',
+        timestamp: 1,
+        source: 'wechat',
+        matchReason: 'manual',
+      },
+    ];
+    const learned = classify('老王便民小摊', '扫二维码付款', history);
+    expect(learned.categoryId).toBe('food');
+    expect(learned.matchReason).toBe('history_learned');
+
+    // 本地 N-Gram 机器推断：词库未收录的新生词/长尾商品，借助历史同类特征自动泛化
+    const mlHistory: Transaction[] = [
+      {
+        id: 'ml_1',
+        type: 'expense',
+        amount: 35,
+        categoryId: 'food',
+        title: '现烤椒盐脆皮锅盔',
+        merchant: '街口阿婆',
+        product: '现烤椒盐脆皮锅盔',
+        date: '2026-12-20',
+        time: '12:10',
+        timestamp: 1,
+        source: 'wechat',
+        matchReason: 'manual',
+      },
+      {
+        id: 'ml_2',
+        type: 'expense',
+        amount: 28,
+        categoryId: 'food',
+        title: '梅干菜脆皮锅盔',
+        merchant: '街口阿婆',
+        product: '梅干菜脆皮锅盔',
+        date: '2026-12-21',
+        time: '12:20',
+        timestamp: 2,
+        source: 'wechat',
+        matchReason: 'manual',
+      },
+    ];
+    const mlInferred = classify('未收录新档口', '鲜肉椒盐脆皮锅盔', mlHistory);
+    expect(mlInferred.categoryId).toBe('food');
+    expect(['ml_inferred', 'product_keyword']).toContain(mlInferred.matchReason);
+  });
+
+  it('computes yearly and multi-year statistics accurately and fast on 10,000+ transactions', () => {
+    const bulkTxs: Transaction[] = [];
+    const years = ['2024', '2025', '2026'];
+    const cats = ['food', 'fashion', 'transport', 'daily'];
+
+    for (let i = 0; i < 10_000; i++) {
+      const yr = years[i % years.length];
+      const month = String((Math.floor(i / years.length) % 12) + 1).padStart(2, '0');
+      const day = String((Math.floor(i / 36) % 28) + 1).padStart(2, '0');
+      const isIncome = i % 20 === 0;
+      bulkTxs.push({
+        id: `bulk_${i}`,
+        type: isIncome ? 'income' : 'expense',
+        amount: isIncome ? 500 : 25 + (i % 50),
+        categoryId: isIncome ? 'salary' : cats[i % cats.length],
+        title: `测试账单_${i}`,
+        date: `${yr}-${month}-${day}`,
+        time: '12:00',
+        timestamp: 1700000000000 + i * 1000,
+        source: i % 2 === 0 ? 'wechat' : 'alipay',
+      });
+    }
+
+    const start = performance.now();
+    const yearly = computePeriodStats(bulkTxs, DEFAULT_CATEGORIES, {
+      scope: 'year',
+      type: 'expense',
+      selectedMonth: '2026-12',
+      selectedYear: '2026',
+    });
+    const allYears = computePeriodStats(bulkTxs, DEFAULT_CATEGORIES, {
+      scope: 'all',
+      type: 'expense',
+      selectedMonth: '2026-12',
+      selectedYear: '2026',
+    });
+    const elapsedMs = performance.now() - start;
+
+    expect(yearly.availableYears).toEqual(['2026', '2025', '2024']);
+    expect(yearly.periodPoints).toHaveLength(12);
+    expect(yearly.txCount).toBeGreaterThan(3000);
+    expect(yearly.activeMonthsCount).toBe(12);
+    expect(yearly.monthlyAverage).toBeGreaterThan(0);
+    // 每个分类最多只保留 Top 5，防止万级数据内存膨胀
+    for (const c of yearly.categoryRanking) {
+      expect(c.topItems.length).toBeLessThanOrEqual(5);
+    }
+    expect(allYears.periodPoints.map((p) => p.key)).toEqual(['2024', '2025', '2026']);
+    expect(elapsedMs).toBeLessThan(300);
+  });
+
+  it('recognizes WeChat/Alipay red packets and smart personal transfers as red_packet while excluding AA/loan/corporate transfers', () => {
+    const classifyIncome = (params: {
+      amount: number;
+      merchant?: string;
+      product?: string;
+      note?: string;
+      rawCategory?: string;
+      transferRedPacketMax?: number;
+    }) =>
+      categorizeTransaction(
+        {
+          type: 'income',
+          ...params,
+        },
+        [],
+        DEFAULT_CATEGORIES
+      );
+
+    // 1. 真实微信群红包（交易对方和商品均为 /，仅交易类型为微信红包）
+    expect(
+      classifyIncome({
+        amount: 16.42,
+        rawCategory: '微信红包（群红包）',
+      }).categoryId
+    ).toBe('red_packet');
+
+    // 2. 突破微信 200 元上限的吉利数字大额个人转账（520 / 888 / 1314 / 88.88）
+    expect(
+      classifyIncome({
+        amount: 520,
+        merchant: '张三',
+        product: '转账备注:微信转账',
+        rawCategory: '转账',
+        transferRedPacketMax: 0, // 即使关闭普通小额转账，吉利金额依然识别为红包
+      }).categoryId
+    ).toBe('red_packet');
+
+    expect(
+      classifyIncome({
+        amount: 1314,
+        merchant: '李四',
+        product: '转账备注:微信转账',
+        rawCategory: '转账',
+      }).categoryId
+    ).toBe('red_packet');
+
+    // 3. 带节日/生日祝福备注的大额转账（不限金额）
+    expect(
+      classifyIncome({
+        amount: 2000,
+        merchant: '王五',
+        product: '转账备注:生日快乐天天开心',
+        rawCategory: '转账',
+      }).categoryId
+    ).toBe('red_packet');
+
+    // 4. 亲友长辈发来的大额转账（不限金额）
+    expect(
+      classifyIncome({
+        amount: 3000,
+        merchant: '老爸',
+        product: '转账备注:微信转账',
+        rawCategory: '转账',
+      }).categoryId
+    ).toBe('red_packet');
+
+    // 5. 普通朋友常规小额转账（默认 <= 1000 自动视为红包）
+    expect(
+      classifyIncome({
+        amount: 200,
+        merchant: '陈同学',
+        product: '转账备注:微信转账',
+        rawCategory: '转账',
+        transferRedPacketMax: 1000,
+      }).categoryId
+    ).toBe('red_packet');
+
+    // 6. 排除项：AA 平摊、还钱、超过阈值的非吉利大额无备注转账、公司打款 -> 绝不误判为红包
+    expect(
+      classifyIncome({
+        amount: 185,
+        merchant: '陈同学',
+        product: '转账备注:聚餐AA平摊',
+        rawCategory: '转账',
+        transferRedPacketMax: 1000,
+      }).categoryId
+    ).toBe('other_income');
+
+    expect(
+      classifyIncome({
+        amount: 3500,
+        merchant: '赵六',
+        product: '转账备注:微信转账',
+        rawCategory: '转账',
+        transferRedPacketMax: 1000,
+      }).categoryId
+    ).toBe('other_income');
+
+    expect(
+      classifyIncome({
+        amount: 600,
+        merchant: '某某网络科技有限公司',
+        product: '转账',
+        rawCategory: '转账',
+        transferRedPacketMax: 1000,
+      }).categoryId
+    ).not.toBe('red_packet');
+  });
+});

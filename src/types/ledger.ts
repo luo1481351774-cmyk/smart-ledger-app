@@ -1,0 +1,158 @@
+export type TransactionType = 'expense' | 'income';
+
+export type BillSource = 'manual' | 'wechat' | 'alipay';
+
+export type CategoryMatchReason =
+  | 'manual'
+  | 'custom_rule'
+  | 'ai_classified'
+  | 'history_learned'
+  | 'ml_inferred'
+  | 'product_keyword'
+  | 'merchant_keyword'
+  | 'shop_pattern'
+  | 'platform_category'
+  | 'order_backfill'
+  | 'missing_detail'
+  | 'fallback';
+
+export type MatchConfidence = 'high' | 'medium' | 'low';
+
+export type ThemeMode = 'system' | 'light' | 'dark';
+
+export type TabKey = 'ledger' | 'stats' | 'import' | 'manage';
+
+export interface Category {
+  id: string;
+  name: string;
+  type: TransactionType;
+  icon: string;
+  color: string;
+  isBuiltIn?: boolean;
+}
+
+export interface CategoryRule {
+  id: string;
+  keyword: string;
+  categoryId: string;
+  type: TransactionType;
+  enabled: boolean;
+  createdAt: string;
+}
+
+export interface BuiltInRule {
+  id: string;
+  categoryId: string;
+  type: TransactionType;
+  priority: number;
+  keywords: string[];
+  label: string;
+}
+
+export interface Transaction {
+  id: string;
+  type: TransactionType;
+  amount: number;
+  categoryId: string;
+  title: string;
+  merchant?: string;
+  product?: string;
+  note?: string;
+  date: string; // YYYY-MM-DD
+  time: string; // HH:mm
+  timestamp: number;
+  source: BillSource;
+  paymentMethod?: string;
+  externalId?: string;
+  rawCategory?: string;
+  matchReason?: CategoryMatchReason;
+  matchedKeyword?: string;
+  needsDetail?: boolean;
+  /** 是否为已退款冲抵（支出计为 0，并标注退款） */
+  isRefunded?: boolean;
+  /** 退款前的原始消费金额 */
+  originalAmount?: number;
+  /** 已退款金额 */
+  refundedAmount?: number;
+  /** 退款冲抵说明 */
+  refundNote?: string;
+}
+
+export interface ParsedBillItem extends Transaction {
+  selected: boolean;
+  isDuplicate: boolean;
+  isRefundOrClosed: boolean;
+  isNeutral: boolean;
+  /** 是否已被配对冲抵的独立退款流水（自动取消勾选避免重复计入收入） */
+  isPairedRefund?: boolean;
+  pairedExpenseId?: string;
+  pairedExistingTransactionId?: string;
+  rawStatus?: string;
+  rawFlow?: string;
+  confidence: MatchConfidence;
+}
+
+export interface ExistingRefundOffset {
+  transactionId: string;
+  refundDate: string;
+  refundAmount: number;
+  refundTitle: string;
+}
+
+export interface ParsedBillStats {
+  totalRows: number;
+  validCount: number;
+  expenseCount: number;
+  incomeCount: number;
+  duplicateCount: number;
+  neutralCount: number;
+  refundOrClosedCount: number;
+  refundedOffsetCount: number;
+  autoCategorizedCount: number;
+  needsReviewCount: number;
+}
+
+export interface ParsedBillResult {
+  platform: 'wechat' | 'alipay' | 'unknown';
+  fileName: string;
+  encoding: string;
+  items: ParsedBillItem[];
+  stats: ParsedBillStats;
+  /** 跨账单/跨月自动匹配到的已有历史支出冲抵列表 */
+  matchedExistingRefunds?: ExistingRefundOffset[];
+  dateRange?: { start: string; end: string };
+  warnings: string[];
+}
+
+export interface ImportHistoryEntry {
+  id: string;
+  importedAt: string;
+  platform: 'wechat' | 'alipay';
+  fileName: string;
+  importedCount: number;
+  skippedCount: number;
+  totalExpense: number;
+  totalIncome: number;
+}
+
+export interface LedgerDataBackup {
+  version: number;
+  exportedAt: string;
+  transactions: Transaction[];
+  categories: Category[];
+  customRules: CategoryRule[];
+  monthlyBudget: number;
+  importHistory: ImportHistoryEntry[];
+  transferRedPacketLimit?: number;
+  themeMode?: ThemeMode;
+  visionConfig?: {
+    presetId: string;
+    endpoint: string;
+    model: string;
+    apiKey: string;
+    autoClassifyUnknown?: boolean;
+    presetKeys?: Record<string, string | undefined>;
+    presetModels?: Record<string, string | undefined>;
+    presetEndpoints?: Record<string, string | undefined>;
+  };
+}

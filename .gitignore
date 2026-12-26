@@ -1,0 +1,33 @@
+# Dependencies & build output
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Local env & OS junk
+.env.local
+.DS_Store
+Thumbs.db
+
+# Android generated build caches & private release keystore (NEVER commit)
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/app/src/main/assets/public/
+android/keystore/
+*.jks
+*.keystore
+
+# iOS generated build output
+ios/App/App/public/
+ios/build-ipa/
+
+# Release artifacts (APKs / zips)
+release/
+
+# Tencent Cloud EdgeOne
+.env
+.edgeone/*
+.tef_dist/*
+
+  
