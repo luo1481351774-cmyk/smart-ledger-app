@@ -9,6 +9,7 @@ import {
   FileSpreadsheet,
   History,
   Loader2,
+  Lock,
   ShieldCheck,
   Sparkles,
   Upload,
@@ -27,6 +28,7 @@ import {
   TransactionType,
 } from '../types/ledger';
 import { parseBillFile, parseBillText } from '../utils/billParser';
+import { PdfPasswordRequiredError } from '../utils/pdfBillParser';
 import {
   extractSuggestedKeyword,
   getMatchReasonLabel,
@@ -80,6 +82,9 @@ export const ImportView: React.FC<ImportViewProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [parsing, setParsing] = useState(false);
+  const [pendingPdfFile, setPendingPdfFile] = useState<File | null>(null);
+  const [pdfPassword, setPdfPassword] = useState('');
+  const [pdfPasswordError, setPdfPasswordError] = useState<string | null>(null);
   const [aiClassifyingPreview, setAiClassifyingPreview] = useState(false);
   const [aiProgressText, setAiProgressText] = useState<string>('');
   const [showAiAuthModal, setShowAiAuthModal] = useState(false);
@@ -225,22 +230,53 @@ export const ImportView: React.FC<ImportViewProps> = ({
     }
   };
 
-  const handleFiles = async (files: FileList | null) => {
-    if (!files || files.length === 0) return;
-    const file = files[0];
+  const parseSelectedFile = async (file: File, password?: string) => {
     setParsing(true);
+    setPdfPasswordError(null);
     try {
-      const result = await parseBillFile(file, transactions, customRules, categories);
+      const result = await parseBillFile(file, transactions, customRules, categories, {
+        pdfPassword: password,
+      });
+      setPendingPdfFile(null);
+      setPdfPassword('');
       handleAfterLocalParse(result, result.stats.needsReviewCount > 0 ? 'all' : 'selected');
       if (result.warnings.length > 0 && result.items.length === 0) {
         onNotify(result.warnings[0]);
       }
-    } catch {
-      onNotify('文件解析失败，请确认文件未加密且格式为 CSV 或 XLSX');
+    } catch (err) {
+      if (err instanceof PdfPasswordRequiredError) {
+        setPendingPdfFile(file);
+        setPdfPasswordError(err.incorrect ? err.message : null);
+        if (err.incorrect) {
+          onNotify('PDF 密码不正确，请重试');
+        }
+        return;
+      }
+      const msg = err instanceof Error ? err.message : '';
+      onNotify(
+        /\.pdf$/i.test(file.name)
+          ? `PDF 解析失败${msg ? `：${msg}` : '，请确认文件未损坏且为电子版流水'}`
+          : '文件解析失败，请确认文件格式为 CSV、XLSX 或 PDF'
+      );
     } finally {
       setParsing(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
     }
+  };
+
+  const handleFiles = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    await parseSelectedFile(files[0]);
+  };
+
+  const handleSubmitPdfPassword = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pendingPdfFile) return;
+    if (!pdfPassword.trim()) {
+      setPdfPasswordError('请输入 PDF 解密密码');
+      return;
+    }
+    void parseSelectedFile(pendingPdfFile, pdfPassword.trim());
   };
 
   const handleLoadSample = (platform: 'wechat' | 'alipay' | 'bank') => {
@@ -1075,7 +1111,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
           <input
             ref={fileInputRef}
             type="file"
-            accept=".csv,.xlsx,.xls,.txt"
+            accept=".csv,.xlsx,.xls,.txt,.pdf,application/pdf"
             className="hidden"
             onChange={(e) => handleFiles(e.target.files)}
           />
@@ -1083,10 +1119,10 @@ export const ImportView: React.FC<ImportViewProps> = ({
             <Upload className="w-5 h-5" />
           </div>
           <h3 className="text-sm font-bold text-slate-900 dark:text-white mt-3">
-            {parsing ? '正在解析并智能识别分类...' : '选择账单文件（CSV / Excel）'}
+            {parsing ? '正在解析并智能识别分类...' : '选择账单文件（CSV / Excel / PDF）'}
           </h3>
           <p className="text-[11px] text-slate-400 mt-1">
-            自动识别编码与字段 · 银行卡充值与转出自动过滤
+            支持加密银行 PDF 本地解锁 · 充值与转出自动过滤
           </p>
           <div className="flex flex-wrap items-center justify-center gap-1.5 mt-3">
             <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-emerald-500/10 text-emerald-700 dark:text-emerald-400">
@@ -1099,7 +1135,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
             </span>
             <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-amber-500/12 text-amber-700 dark:text-amber-300">
               <FileSpreadsheet className="w-3 h-3" />
-              各大银行卡
+              银行卡 Excel/PDF
             </span>
           </div>
         </div>
@@ -1279,49 +1315,49 @@ export const ImportView: React.FC<ImportViewProps> = ({
                   {bankGuideId === 'cmb' && (
                     <>
                       <li>打开 <strong>招商银行 App</strong> → 点顶部搜索框搜 <strong>「流水打印」</strong>（或：我的 → 银行卡 → 选对应卡 → 交易明细 → 右上角导出/打印）</li>
-                      <li>选择时间范围与导出格式：<strong>优先选 Excel / CSV（建议带交易对手信息）</strong>，不要选 PDF</li>
-                      <li>勾选 <strong>「导出到邮箱」</strong>，收到文件并解压（若有密码按招行短信/页面提示输入）</li>
-                      <li>回到「轻账」选择解压出的 <code className="font-semibold">.xlsx / .csv</code> 文件直接导入</li>
+                      <li>选择时间范围与导出格式：<strong>PDF / Excel / CSV 均可直接导入</strong>（建议勾选「带交易对手信息」）</li>
+                      <li>勾选 <strong>「导出到邮箱」</strong>，收到文件保存到手机（如为 ZIP 请先解压）</li>
+                      <li>回到「轻账」直接选择 <code className="font-semibold">.pdf / .xlsx / .csv</code>（加密 PDF 会弹窗输入密码本地解锁）</li>
                     </>
                   )}
                   {bankGuideId === 'icbc' && (
                     <>
                       <li>打开 <strong>中国工商银行 App</strong> → 顶部搜索 <strong>「历史明细打印」</strong>（或：我的 → 我的账户 → 选卡 → 查询明细 → 打印/导出）</li>
-                      <li>选择起止日期、币种，文件类型 <strong>务必选 Excel (.xls / .xlsx) 或 CSV</strong>（PDF 暂不支持）</li>
-                      <li>填写邮箱接收并解压（若有密码请按工行页面提示输入解压密码）</li>
-                      <li>在「轻账」导入该表格，会自动识别 <strong>工商银行</strong> 及收入/支出/紧凑日期</li>
+                      <li>选择起止日期、币种，<strong>Excel (.xls / .xlsx)、CSV 或电子版 PDF 均已支持</strong></li>
+                      <li>填写邮箱接收并保存（若有密码请按工行页面提示输入密码）</li>
+                      <li>在「轻账」导入该文件，会自动识别 <strong>工商银行</strong> 及收入/支出/紧凑日期</li>
                     </>
                   )}
                   {bankGuideId === 'ccb' && (
                     <>
                       <li>打开 <strong>中国建设银行 App</strong> → 顶部搜索 <strong>「活期账户交易明细申请」</strong>（或：我的 → 账户 → 活期明细 → 导出/打印）</li>
-                      <li>选择查询时间段与邮箱地址，<strong>格式选 Excel / CSV</strong>（如仅提供压缩包请先解压）</li>
-                      <li>查收邮件下载明细表并保存至手机文件管理</li>
+                      <li>选择查询时间段与邮箱地址，<strong>Excel / CSV / PDF 均已支持</strong>（如为压缩包请先解压）</li>
+                      <li>查收邮件下载明细并保存至手机文件管理</li>
                       <li>回到「轻账」选择该文件即可自动解析分类</li>
                     </>
                   )}
                   {bankGuideId === 'abc' && (
                     <>
                       <li>打开 <strong>中国农业银行 App</strong> → 顶部搜索 <strong>「明细导出 / 电子回单 / 流水打印」</strong>（或：我的账户 → 查询明细 → 右上角更多 → 导出）</li>
-                      <li>设定时间范围，<strong>优先选择 Excel (.xls / .xlsx) 或 CSV 格式</strong> 并发送至邮箱</li>
-                      <li>下载并解压文件（如有加密压缩包，按农行短信密码解压）</li>
+                      <li>设定时间范围，<strong>电子版 PDF / Excel / CSV 均支持</strong>，发送至邮箱</li>
+                      <li>下载并解压文件（加密 PDF 可在轻账内直接输入密码本地解锁）</li>
                       <li>回到「轻账」点击上传，自动识别 <strong>农业银行</strong> 流水</li>
                     </>
                   )}
                   {bankGuideId === 'boc' && (
                     <>
                       <li>打开 <strong>中国银行 App</strong> → 顶部搜索 <strong>「交易流水打印 / 明细导出」</strong>（或：账户管理 → 选卡 → 交易明细 → 导出/打印）</li>
-                      <li>选择起止时间，格式选 <strong>Excel 或 CSV</strong> 并提交发送到邮箱</li>
-                      <li>收到邮件下载保存到手机（如为加密 ZIP 先解压出表格）</li>
-                      <li>回到「轻账」上传表格，自动识别 <strong>中国银行</strong> 及收支方向</li>
+                      <li>选择起止时间，<strong>PDF / Excel / CSV 均已支持</strong>，提交发送到邮箱</li>
+                      <li>收到邮件下载保存到手机（如为加密 ZIP 先解压）</li>
+                      <li>回到「轻账」上传文件，自动识别 <strong>中国银行</strong> 及收支方向</li>
                     </>
                   )}
                   {bankGuideId === 'other' && (
                     <>
                       <li>打开对应手机银行 App（支持 <strong>交行 / 邮储 / 浦发 / 中信 / 兴业 / 平安 / 广发 / 民生 / 光大 / 华夏 / 北京银行 / 上海银行 / 微众 / 网商银行</strong> 等）</li>
-                      <li>在首页搜索框输入 <strong>「流水导出」「明细导出」「历史明细」或「账单下载」</strong>（各银行改版后路径略有差异，直接搜索最快）</li>
-                      <li>导出时 <strong>优先选 Excel (.xlsx / .xls) 或 CSV</strong>（不要选加密 PDF）</li>
-                      <li>保存到手机或解压后在此上传即可通用识别</li>
+                      <li>在首页搜索框输入 <strong>「流水导出」「明细导出」「历史明细」或「账单下载」</strong></li>
+                      <li>导出 <strong>电子版 PDF / Excel (.xlsx / .xls) / CSV 均已支持</strong></li>
+                      <li>保存到手机或解压后在此上传即可通用识别（加密 PDF 支持本地输入密码）</li>
                     </>
                   )}
                 </ol>
@@ -1329,7 +1365,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
                 {/* 通用提示 */}
                 <div className="rounded-xl bg-amber-500/10 border border-amber-500/20 px-3 py-2 text-[11px] text-amber-900 dark:text-amber-200 leading-relaxed space-y-1">
                   <div>
-                    <strong>小贴士 1（文件格式）：</strong>仅支持 <strong>CSV / XLSX / XLS</strong> 表格；如果银行只给了 PDF，可先在电脑用 WPS / Excel 转为 XLSX 后再导入。
+                    <strong>小贴士 1（已支持 PDF）：</strong>现已直接支持 <strong>CSV / XLSX / XLS / PDF</strong>（含加密银行 PDF 本地解锁）；若为纯图片扫描件 PDF，建议导出电子版 PDF 或改用「截图视觉 AI」。
                   </div>
                   <div>
                     <strong>小贴士 2（防重复记账）：</strong>若银行流水里包含「财付通 / 微信支付 / 支付宝」代扣记录且你已导过微信/支付宝账单，导入预览页会自动提醒，取消勾选即可。
@@ -1382,6 +1418,86 @@ export const ImportView: React.FC<ImportViewProps> = ({
               </div>
             ))}
           </div>
+        </div>
+      )}
+
+      {/* 加密 PDF 本地密码解锁弹窗 */}
+      {pendingPdfFile && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-[2px] p-4 animate-fade-in">
+          <form
+            onSubmit={handleSubmitPdfPassword}
+            className="w-full max-w-[360px] bg-white dark:bg-[#131620] rounded-[24px] p-5 border border-slate-200/70 dark:border-white/[0.08] shadow-2xl space-y-3.5"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <div className="w-9 h-9 rounded-xl bg-amber-500/12 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+                  <Lock className="w-4.5 h-4.5" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                    输入 PDF 解密密码
+                  </h3>
+                  <p className="text-[11px] text-slate-400 truncate max-w-[210px]">
+                    {pendingPdfFile.name}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingPdfFile(null);
+                  setPdfPassword('');
+                  setPdfPasswordError(null);
+                }}
+                className="p-1 text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+              该银行 PDF 已加密，常见密码为银行短信/邮件中的 <strong>6 位提取码</strong> 或 <strong>身份证后 6 位</strong>。密码仅在本地内存解密，绝不上传。
+            </p>
+
+            <div className="space-y-1.5">
+              <input
+                type="password"
+                value={pdfPassword}
+                onChange={(e) => {
+                  setPdfPassword(e.target.value);
+                  setPdfPasswordError(null);
+                }}
+                placeholder="请输入 PDF 打开密码"
+                autoFocus
+                className="w-full h-10 bg-slate-50 dark:bg-white/[0.05] border border-slate-200 dark:border-white/[0.1] rounded-xl px-3 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
+              />
+              {pdfPasswordError && (
+                <div className="text-[11px] text-red-500 font-medium">{pdfPasswordError}</div>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 pt-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingPdfFile(null);
+                  setPdfPassword('');
+                  setPdfPasswordError(null);
+                }}
+                className="h-9 rounded-xl bg-slate-100 dark:bg-white/[0.07] text-slate-600 dark:text-slate-300 text-xs font-semibold cursor-pointer"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                disabled={parsing}
+                className="h-9 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer"
+              >
+                {parsing && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>解锁并解析</span>
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

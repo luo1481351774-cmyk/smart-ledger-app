@@ -8,7 +8,8 @@ import {
   SAMPLE_WECHAT_CSV,
 } from '../data/sampleBills';
 import { CategoryRule, Transaction } from '../types/ledger';
-import { parseBillArrayBuffer, parseBillText } from '../utils/billParser';
+import { parseBillArrayBuffer, parseBillRows, parseBillText } from '../utils/billParser';
+import { reconstructPdfTableRows } from '../utils/pdfBillParser';
 import { buildLocalLearningIndex, categorizeTransaction } from '../utils/categorizer';
 import {
   extractOrdersFromText,
@@ -870,5 +871,103 @@ describe('WeChat Pay & Alipay Bill Parser + Auto-Categorizer', () => {
     expect(classify('中国移动', '10086话费慢充').categoryId).toBe('telecom');
     expect(classify('中国电信', '电信宽带费').categoryId).toBe('telecom');
     expect(classify('京东自营', '小米10000mAh移动电源快充充电宝').categoryId).toBe('digital');
+  });
+
+  it('reconstructs multi-page Chinese bank PDF tables (wrapped lines + repeated headers) and fixes bank edge cases', () => {
+    // 模拟招商银行电子流水 PDF 坐标片段（含空格拆分表头、跨页重复表头、长对手名换行）
+    const pages = [
+      {
+        pageIndex: 0,
+        items: [
+          { x: 40, y: 780, width: 140, str: '招商银行交易流水' },
+          // 表头行
+          { x: 40, y: 740, width: 55, str: '记 账 日 期' },
+          { x: 110, y: 740, width: 28, str: '货币' },
+          { x: 160, y: 740, width: 50, str: '交 易 金 额' },
+          { x: 240, y: 740, width: 48, str: '联机余额' },
+          { x: 320, y: 740, width: 48, str: '交易摘要' },
+          { x: 410, y: 740, width: 50, str: '对手信息' },
+          // 第 1 条（含换行续行）
+          { x: 40, y: 715, width: 58, str: '2026-12-25' },
+          { x: 110, y: 715, width: 24, str: 'CNY' },
+          { x: 160, y: 715, width: 38, str: '-28.50' },
+          { x: 240, y: 715, width: 48, str: '12,300.00' },
+          { x: 320, y: 715, width: 40, str: '快捷支付' },
+          { x: 410, y: 715, width: 52, str: '瑞幸咖啡' },
+          { x: 410, y: 702, width: 64, str: '(上海)有限公司' },
+          // 页脚噪声
+          { x: 240, y: 40, width: 50, str: '第 1 页 共 2 页' },
+        ],
+      },
+      {
+        pageIndex: 1,
+        items: [
+          // 跨页重复表头
+          { x: 40, y: 740, width: 55, str: '记账日期' },
+          { x: 110, y: 740, width: 28, str: '货币' },
+          { x: 160, y: 740, width: 50, str: '交易金额' },
+          { x: 240, y: 740, width: 48, str: '联机余额' },
+          { x: 320, y: 740, width: 48, str: '交易摘要' },
+          { x: 410, y: 740, width: 50, str: '对手信息' },
+          // 第 2 条（收入）
+          { x: 40, y: 715, width: 58, str: '2026-12-20' },
+          { x: 110, y: 715, width: 24, str: 'CNY' },
+          { x: 160, y: 715, width: 48, str: '+15,000.00' },
+          { x: 240, y: 715, width: 48, str: '12,328.50' },
+          { x: 320, y: 715, width: 40, str: '代发工资' },
+          { x: 410, y: 715, width: 56, str: '某科技公司' },
+        ],
+      },
+    ];
+
+    const recon = reconstructPdfTableRows(pages);
+    expect(recon.usedFallback).toBe(false);
+    const pdfParsed = parseBillRows(recon.rows, 'cmb_statement.pdf', 'PDF (2 页)', [], [], DEFAULT_CATEGORIES);
+    expect(pdfParsed.platform).toBe('bank');
+    expect(pdfParsed.bankName).toBe('招商银行');
+    expect(pdfParsed.items).toHaveLength(2);
+    const coffee = pdfParsed.items.find((i) => (i.merchant || '').includes('瑞幸咖啡'));
+    expect(coffee?.type).toBe('expense');
+    expect(coffee?.amount).toBe(28.5);
+    expect(coffee?.merchant).toContain('上海');
+    expect(coffee?.categoryId).toBe('food');
+    const salary = pdfParsed.items.find((i) => (i.product || '').includes('工资'));
+    expect(salary?.type).toBe('income');
+    expect(salary?.amount).toBe(15000);
+
+    // 银行 CSV 边界情况：全角括号「发生额（支出）/ 发生额（收入）」及带 DR/CR 后缀金额
+    const edgeCsv = `中国建设银行个人活期账户交易明细
+交易日期,摘要,发生额（支出）,发生额（收入）,账户余额,对方户名
+2026-12-24,美团外卖,36.80,,8000.00,美团平台商户
+2026-12-23,报销款,,200.00,8036.80,公司财务
+`;
+    const edgeRes = parseBillText(edgeCsv, 'ccb_edge.csv', [], [], DEFAULT_CATEGORIES);
+    expect(edgeRes.platform).toBe('bank');
+    expect(edgeRes.bankName).toBe('建设银行');
+    expect(edgeRes.items).toHaveLength(2);
+    expect(edgeRes.items.find((i) => (i.product || '').includes('美团'))?.type).toBe('expense');
+    expect(edgeRes.items.find((i) => (i.product || '').includes('报销'))?.type).toBe('income');
+
+    // 银行多工作表 Excel（Sheet1 是封面汇总，Sheet2 才是流水明细）
+    const wb = XLSX.utils.book_new();
+    const coverWs = XLSX.utils.aoa_to_sheet([['中国银行电子对账单封面'], ['户名', '张三'], ['起止日期', '2026-12']]);
+    const detailWs = XLSX.utils.aoa_to_sheet([
+      ['中国银行交易流水'],
+      ['交易日期', '手续费', '余额', '交易金额', '借贷标志', '业务摘要', '对方账户名称'],
+      ['2026-12-22', '0.00', '9000.00', '128.00', 'DR', '消费', '优衣库'],
+      ['2026-12-21', '0.00', '9128.00', '500.00', 'CR', '退款', '淘宝退款'],
+    ]);
+    XLSX.utils.book_append_sheet(wb, coverWs, '封面汇总');
+    XLSX.utils.book_append_sheet(wb, detailWs, '交易明细');
+    const xlsxBuf = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
+    return parseBillArrayBuffer(xlsxBuf, 'boc_multi_sheet.xlsx', [], [], DEFAULT_CATEGORIES).then((res) => {
+      expect(res.platform).toBe('bank');
+      expect(res.bankName).toBe('中国银行');
+      expect(res.items).toHaveLength(2);
+      const uniqlo = res.items.find((i) => (i.merchant || '').includes('优衣库'));
+      expect(uniqlo?.amount).toBe(128);
+      expect(uniqlo?.type).toBe('expense');
+      expect(uniqlo?.categoryId).toBe('fashion');
+    });
   });
 });

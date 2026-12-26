@@ -5,12 +5,23 @@ export interface ReleaseNoteEntry {
   highlights: string[];
 }
 
-export const APP_VERSION = '1.5.9';
+export const APP_VERSION = '1.5.10';
 
 /** 云端版本公告牌地址（安卓 APK 启动时自动检测此地址，发现新版即弹窗一键下载覆盖升级） */
 export const REMOTE_VERSION_URL = 'https://qingzhang-share.pages.dev/version.json';
 
 export const RELEASE_NOTES: ReleaseNoteEntry[] = [
+  {
+    version: '1.5.10',
+    date: '2026-12-26',
+    title: '轻账 v1.5.10 修复银行账单导入并新增 PDF 直导',
+    highlights: [
+      '正式支持银行电子流水 PDF 直接导入（纯本地离线解析，不上传任何云端），支持跨页去重、长摘要换行合并与加密 PDF 本地密码解锁',
+      '修复多工作表银行 Excel（封面+明细表）无法识别表头的问题，并扩展「发生额(支出/收入)」「转出/转入金额」「借贷 CR/DR」等常见银行列名',
+      '修复单列金额银行表误抓取「余额/手续费」列及全角括号/空格拆字表头导致解析失败的 bug',
+      '更新各银行 App 导出教程与上传卡片，直接选择 PDF / Excel / CSV 即可一键识别',
+    ],
+  },
   {
     version: '1.5.9',
     date: '2026-12-26',

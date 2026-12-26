@@ -327,14 +327,20 @@ function parseSignedAmount(raw: string): { value: number; sign: -1 | 0 | 1 } {
     return { value: 0, sign: 0 };
   }
   const isParenNegative = /^[（(].*[)）]$/.test(text);
-  const cleaned = text.replace(/[¥￥,\s元（）()]|CNY|RMB/gi, '');
+  const isDebitTag = /(借|dr|debit|支出|付出|出账)\s*$/i.test(text);
+  const isCreditTag = /(贷|cr|credit|收入|存入|入账)\s*$/i.test(text);
+  const isLeadingMinus = /^[-－−]\s*/.test(text);
+  const isLeadingPlus = /^\+\s*/.test(text);
+  const cleaned = text
+    .replace(/[¥￥,\s元（）()－−]|CNY|RMB|USD|HKD|EUR|JPY|借方?|贷方?|debit|credit|\bdr\b|\bcr\b|支出|收入|付出|存入|出账|入账/gi, '')
+    .replace(/^\+/, '');
   const num = Number.parseFloat(cleaned);
   if (!Number.isFinite(num) || num === 0) {
     return { value: 0, sign: 0 };
   }
   const val = Math.round(Math.abs(num) * 100) / 100;
-  if (isParenNegative || num < 0) return { value: val, sign: -1 };
-  if (cleaned.startsWith('+')) return { value: val, sign: 1 };
+  if (isParenNegative || isLeadingMinus || isDebitTag || num < 0) return { value: val, sign: -1 };
+  if (isLeadingPlus || isCreditTag) return { value: val, sign: 1 };
   return { value: val, sign: 1 };
 }
 
@@ -443,24 +449,31 @@ interface DetectedHeader {
   };
 }
 
-function findColumnIndex(headers: string[], candidates: string[]): number {
+function normalizeHeaderCell(raw: string): string {
+  return cleanCell(raw)
+    .replace(/[\u200b\ufeff\s]+/g, '')
+    .replace(/（/g, '(')
+    .replace(/）/g, ')');
+}
+
+function findColumnIndex(headers: string[], candidates: string[], excludeRe?: RegExp): number {
   for (const cand of candidates) {
-    const exact = headers.findIndex((h) => h === cand);
+    const exact = headers.findIndex((h) => h === cand && (!excludeRe || !excludeRe.test(h)));
     if (exact !== -1) return exact;
   }
   for (const cand of candidates) {
-    const partial = headers.findIndex((h) => h.includes(cand));
+    const partial = headers.findIndex((h) => h.includes(cand) && (!excludeRe || !excludeRe.test(h)));
     if (partial !== -1) return partial;
   }
   return -1;
 }
 
 function detectHeader(rows: string[][]): DetectedHeader | null {
-  const scanLimit = Math.min(rows.length, 50);
+  const scanLimit = Math.min(rows.length, 120);
 
   for (let i = 0; i < scanLimit; i++) {
-    const headers = rows[i].map((c) => cleanCell(c).replace(/\s+/g, ''));
-    if (headers.length < 4) continue;
+    const headers = rows[i].map(normalizeHeaderCell);
+    if (headers.length < 3) continue;
 
     const hasWeChat =
       headers.some((h) => h.includes('交易时间')) &&
@@ -540,65 +553,113 @@ function detectHeader(rows: string[][]): DetectedHeader | null {
     const bankDateIdx = findColumnIndex(headers, [
       '交易日期',
       '记账日期',
+      '交易日期/时间',
+      '记账日期/时间',
+      '交易时间(北京时间)',
       '交易时间',
       '入账日期',
       '发生日期',
       '业务日期',
+      '日期',
     ]);
     const bankExpenseIdx = findColumnIndex(headers, [
+      '支出金额(元)',
       '支出金额',
-      '支出',
+      '发生额(支出)',
+      '交易金额(支出)',
+      '借方发生额(元)',
       '借方发生额',
+      '借方金额',
       '出账金额',
       '付出金额',
+      '转出金额',
       '减少金额',
-      '借方金额',
+      '支出',
     ]);
     const bankIncomeIdx = findColumnIndex(headers, [
+      '收入金额(元)',
       '收入金额',
-      '收入',
+      '发生额(收入)',
+      '交易金额(收入)',
+      '贷方发生额(元)',
       '贷方发生额',
+      '贷方金额',
       '入账金额',
       '存入金额',
+      '转入金额',
       '增加金额',
-      '贷方金额',
+      '收入',
     ]);
-    const bankAmountIdx = findColumnIndex(headers, [
-      '交易金额',
-      '发生额',
-      '人民币金额',
-      '记账金额',
-      '入账金额',
-      '结算金额',
-      '金额(元)',
-      '金额（元）',
-      '金额',
-    ]);
-    const hasBankSplitCols = bankExpenseIdx !== -1 && bankIncomeIdx !== -1;
+    const bankAmountExcludeRe = /(余额|手续费|积分|汇率|笔数|总额|小计|合计|剩余)/;
+    const bankAmountIdx = findColumnIndex(
+      headers,
+      [
+        '交易金额(元)',
+        '交易金额(人民币)',
+        '交易金额',
+        '发生额(元)',
+        '发生额',
+        '发生金额',
+        '人民币金额',
+        '记账金额',
+        '入账金额',
+        '结算金额',
+        '金额(元)',
+        '金额',
+      ],
+      bankAmountExcludeRe
+    );
+    const hasBankSplitCols = bankExpenseIdx !== -1 && bankIncomeIdx !== -1 && bankExpenseIdx !== bankIncomeIdx;
     const hasBankHintCols = headers.some((h) =>
-      /(摘要|对手|对方户名|对方名称|账户余额|联机余额|余额|交易地点|借贷|收支标志|币种|卡号|渠道)/.test(h)
+      /(摘要|对手|对方户名|对方名称|对方账户|对方姓名|账户余额|联机余额|本次余额|可用余额|余额|交易地点|借贷|收支标志|收支方向|币种|货币|卡号|渠道|附言)/.test(h)
     );
 
     if (bankDateIdx !== -1 && (hasBankSplitCols || bankAmountIdx !== -1) && hasBankHintCols) {
-      const timeOnlyIdx = headers.findIndex((h, idx) => idx !== bankDateIdx && (h === '交易时间' || h === '时间' || h === '记账时间'));
+      const timeOnlyIdx = headers.findIndex(
+        (h, idx) =>
+          idx !== bankDateIdx &&
+          (h === '交易时间' || h === '时间' || h === '记账时间' || h === '发生时间')
+      );
       return {
         platform: 'bank',
         headerIndex: i,
         cols: {
           time: bankDateIdx,
           timeOnly: timeOnlyIdx >= 0 ? timeOnlyIdx : undefined,
-          tradeType: findColumnIndex(headers, ['交易类型', '业务类型', '交易类别', '分类']),
-          merchant: findColumnIndex(headers, ['对手信息', '对方户名', '对方名称', '对方账号名称', '交易商户', '交易对方', '商户名称', '交易地点']),
-          product: findColumnIndex(headers, ['交易摘要', '摘要', '附言', '用途', '说明', '商品']),
-          flow: findColumnIndex(headers, ['收/支', '收支', '收支标志', '收付方向']),
+          tradeType: findColumnIndex(headers, ['交易类型', '业务类型', '交易类别', '业务名称', '分类']),
+          merchant: findColumnIndex(headers, [
+            '对手信息',
+            '对手名称',
+            '对方户名',
+            '对方名称',
+            '对方账户名称',
+            '对方姓名',
+            '对方账号名称',
+            '交易商户',
+            '交易对方',
+            '商户名称',
+            '交易地点',
+          ]),
+          product: findColumnIndex(headers, [
+            '交易摘要',
+            '业务摘要',
+            '摘要',
+            '交易附言',
+            '附言',
+            '备注/附言',
+            '用途',
+            '说明',
+            '商品',
+          ]),
+          flow: findColumnIndex(headers, ['收/支', '收支', '收支标志', '收支方向', '收付方向']),
           amount: bankAmountIdx,
           expenseAmount: hasBankSplitCols ? bankExpenseIdx : undefined,
           incomeAmount: hasBankSplitCols ? bankIncomeIdx : undefined,
-          direction: findColumnIndex(headers, ['借贷标志', '借贷方向', '借/贷', '借贷', '交易方向']),
+          direction: findColumnIndex(headers, ['借贷标志', '借贷方向', '借/贷', '借贷', '交易方向', '交易标志']),
           paymentMethod: findColumnIndex(headers, ['卡号', '交易账号', '交易卡号', '交易渠道', '支付方式']),
           status: findColumnIndex(headers, ['交易状态', '状态']),
-          orderId: findColumnIndex(headers, ['流水号', '交易流水号', '参考号', '交易订单号', '凭证号']),
-          note: findColumnIndex(headers, ['备注', '附言', '交易附言', '用途']),
+          orderId: findColumnIndex(headers, ['流水号', '交易流水号', '参考号', '交易订单号', '凭证号', '日志号']),
+          note: findColumnIndex(headers, ['备注', '备注/附言', '附言', '交易附言', '用途']),
         },
       };
     }
@@ -740,13 +801,14 @@ export function parseBillRows(
       const dirCell =
         (cols.direction !== undefined && cols.direction >= 0 ? cleanCell(row[cols.direction]) : '') ||
         (cols.flow >= 0 ? cleanCell(row[cols.flow]) : '');
-      if (/^(借|借方|支出|付|出账|dr|debit)$/i.test(dirCell)) {
+      const rawAmtText = cleanCell(row[cols.amount]);
+      if (/^(借|借方|支出|付|付出|出账|dr|debit|-)$/i.test(dirCell) || /(支出|借方)/.test(dirCell)) {
         bankFlowResolved = 'expense';
-      } else if (/^(贷|贷方|收入|收|入账|cr|credit)$/i.test(dirCell)) {
+      } else if (/^(贷|贷方|收入|收|存入|入账|cr|credit|\+)$/i.test(dirCell) || /(收入|贷方)/.test(dirCell)) {
         bankFlowResolved = 'income';
-      } else if (signed.sign === -1) {
+      } else if (signed.sign === -1 || /^[-－−]/.test(rawAmtText)) {
         bankFlowResolved = 'expense';
-      } else if (rawDateCell && cleanCell(row[cols.amount]).trim().startsWith('+')) {
+      } else if (rawAmtText.startsWith('+') || /(贷|cr|credit|存入|入账)$/i.test(rawAmtText)) {
         bankFlowResolved = 'income';
       }
     } else {
@@ -1099,21 +1161,83 @@ function isZipOrXlsx(bytes: Uint8Array, fileName: string): boolean {
   return false;
 }
 
+function isPdfFile(bytes: Uint8Array, fileName: string): boolean {
+  if (/\.pdf$/i.test(fileName)) return true;
+  if (
+    bytes.length >= 5 &&
+    bytes[0] === 0x25 && // %
+    bytes[1] === 0x50 && // P
+    bytes[2] === 0x44 && // D
+    bytes[3] === 0x46 && // F
+    bytes[4] === 0x2d    // -
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export interface ParseBillOptions {
+  pdfPassword?: string;
+}
+
 export async function parseBillArrayBuffer(
   buffer: ArrayBuffer,
   fileName: string,
   existingTransactions: Transaction[],
   customRules: CategoryRule[],
-  categories: Category[]
+  categories: Category[],
+  options?: ParseBillOptions
 ): Promise<ParsedBillResult> {
   const bytes = new Uint8Array(buffer);
+
+  if (isPdfFile(bytes, fileName)) {
+    const { extractRowsFromPdfBuffer } = await import('./pdfBillParser');
+    const pdfRes = await extractRowsFromPdfBuffer(buffer, options?.pdfPassword);
+
+    if (pdfRes.isScannedLikely) {
+      return {
+        platform: 'unknown',
+        fileName,
+        encoding: `PDF (${pdfRes.pageCount} 页扫描件)`,
+        items: [],
+        stats: {
+          totalRows: 0,
+          validCount: 0,
+          expenseCount: 0,
+          incomeCount: 0,
+          duplicateCount: 0,
+          neutralCount: 0,
+          refundOrClosedCount: 0,
+          refundedOffsetCount: 0,
+          autoCategorizedCount: 0,
+          needsReviewCount: 0,
+        },
+        warnings: [
+          '该 PDF 似乎是纯图片扫描件（几乎不含可选中文字）。建议在银行 App 重新导出「电子版 PDF / Excel / CSV」，或把账单截图用「视觉 AI」识别。',
+        ],
+      };
+    }
+
+    const parsed = parseBillRows(
+      pdfRes.rows,
+      fileName,
+      pdfRes.usedFallback ? `PDF (${pdfRes.pageCount} 页 · 智能行解析)` : `PDF (${pdfRes.pageCount} 页)`,
+      existingTransactions,
+      customRules,
+      categories
+    );
+
+    if (parsed.items.length === 0 && parsed.warnings.length === 0) {
+      parsed.warnings.push('已读取 PDF 文本，但未找到可解析的银行流水记录。');
+    }
+    return parsed;
+  }
 
   if (isZipOrXlsx(bytes, fileName)) {
     // 仅在真正上传 Excel 账单时按需动态加载 xlsx，大幅减小首屏包体积
     const XLSX = await import('xlsx');
     const workbook = XLSX.read(buffer, { type: 'array', cellDates: false });
-    const firstSheetName = workbook.SheetNames[0];
-    if (!firstSheetName) {
+    if (!workbook.SheetNames.length) {
       return {
         platform: 'unknown',
         fileName,
@@ -1135,18 +1259,27 @@ export async function parseBillArrayBuffer(
       };
     }
 
-    const sheet = workbook.Sheets[firstSheetName];
-    const rawRows = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
-      header: 1,
-      raw: false,
-      defval: '',
-    });
-    const stringRows = rawRows.map((row) =>
-      Array.isArray(row) ? row.map((cell) => cleanCell(cell)) : []
-    );
+    // 兼容部分银行 Excel 第 1 个工作表是封面/汇总，第 2 个工作表才是流水明细
+    let bestRows: string[][] | null = null;
+    for (const sheetName of workbook.SheetNames) {
+      const sheet = workbook.Sheets[sheetName];
+      const rawRows = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
+        header: 1,
+        raw: false,
+        defval: '',
+      });
+      const stringRows = rawRows.map((row) =>
+        Array.isArray(row) ? row.map((cell) => cleanCell(cell)) : []
+      );
+      if (!bestRows) bestRows = stringRows;
+      if (detectHeader(stringRows)) {
+        bestRows = stringRows;
+        break;
+      }
+    }
 
     return parseBillRows(
-      stringRows,
+      bestRows || [],
       fileName,
       'Excel (XLSX)',
       existingTransactions,
@@ -1163,8 +1296,16 @@ export async function parseBillFile(
   file: File,
   existingTransactions: Transaction[],
   customRules: CategoryRule[],
-  categories: Category[]
+  categories: Category[],
+  options?: ParseBillOptions
 ): Promise<ParsedBillResult> {
   const buffer = await file.arrayBuffer();
-  return parseBillArrayBuffer(buffer, file.name, existingTransactions, customRules, categories);
+  return parseBillArrayBuffer(
+    buffer,
+    file.name,
+    existingTransactions,
+    customRules,
+    categories,
+    options
+  );
 }
