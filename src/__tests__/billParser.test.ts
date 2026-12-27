@@ -21,6 +21,7 @@ import {
 import {
   VISION_AI_PRESETS,
   parseJsonOrdersFromAIContent,
+  parseQuickAddBillsFromAIContent,
   switchVisionPreset,
 } from '../utils/visionOrderExtractor';
 import { computePeriodStats } from '../utils/statsEngine';
@@ -1070,5 +1071,52 @@ describe('WeChat Pay & Alipay Bill Parser + Auto-Categorizer', () => {
     const bankRes = parseBillText(SAMPLE_BANK_CSV, 'cmb.csv', [], [], DEFAULT_CATEGORIES);
     expect(bankRes.latestBankBalance?.bankName).toBe('招商银行');
     expect(bankRes.latestBankBalance?.balance).toBeGreaterThan(0);
+  });
+
+  it('parses QuickAdd screenshot Vision AI JSON with auto-category, source, date, and refund filtering', () => {
+    const aiContent = `\`\`\`json
+{
+  "bills": [
+    {
+      "type": "expense",
+      "amount": 18.5,
+      "merchant": "瑞幸咖啡",
+      "product": "生椰拿铁",
+      "date": "2026-12-27",
+      "time": "14:20",
+      "source": "wechat",
+      "categoryId": "food"
+    },
+    {
+      "type": "expense",
+      "amount": 99,
+      "merchant": "拼多多",
+      "product": "已取消订单",
+      "status": "已全额退款",
+      "source": "wechat",
+      "categoryId": "daily"
+    },
+    {
+      "type": "income",
+      "amount": 200,
+      "merchant": "微信红包",
+      "product": "生日红包",
+      "date": "2026-12-27",
+      "source": "wechat",
+      "categoryId": "red_packet"
+    }
+  ]
+}
+\`\`\``;
+    const parsed = parseQuickAddBillsFromAIContent(aiContent, DEFAULT_CATEGORIES);
+    expect(parsed).toHaveLength(2);
+    expect(parsed[0].amount).toBe(18.5);
+    expect(parsed[0].categoryId).toBe('food');
+    expect(parsed[0].source).toBe('wechat');
+    expect(parsed[0].date).toBe('2026-12-27');
+    expect(parsed[0].title).toContain('瑞幸咖啡');
+    expect(parsed[1].type).toBe('income');
+    expect(parsed[1].amount).toBe(200);
+    expect(parsed[1].categoryId).toBe('red_packet');
   });
 });

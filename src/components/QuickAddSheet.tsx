@@ -1,19 +1,48 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Calendar, Check, ChevronDown, ChevronUp, Delete, FileText, Search, X } from 'lucide-react';
-import { BillSource, Category, Transaction, TransactionType } from '../types/ledger';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Calendar,
+  Camera,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Delete,
+  FileText,
+  Loader2,
+  Search,
+  Sparkles,
+  X,
+} from 'lucide-react';
+import {
+  BillSource,
+  Category,
+  CategoryRule,
+  Transaction,
+  TransactionType,
+} from '../types/ledger';
 import { getCurrentTimeString, getTodayDateString } from '../utils/format';
 import { triggerHaptic } from '../utils/nativeBridge';
+import {
+  QuickAddVisionBill,
+  VisionAIConfig,
+  extractQuickAddBillsFromImage,
+} from '../utils/visionOrderExtractor';
 import { CategoryIcon } from './CategoryIcon';
 
 interface QuickAddSheetProps {
   open: boolean;
   categories: Category[];
   transactions?: Transaction[];
+  customRules?: CategoryRule[];
+  visionConfig?: VisionAIConfig;
   defaultSource?: BillSource;
   defaultAccountId?: string;
   defaultBankName?: string;
   onClose: () => void;
   onSave: (tx: Omit<Transaction, 'id'>) => void;
+  onSaveBatch?: (txs: Array<Omit<Transaction, 'id'>>) => void;
+  onOpenSettings?: () => void;
+  onRefreshVisionUsage?: () => void;
+  onNotify?: (msg: string) => void;
 }
 
 function evaluateExpression(expr: string): number {
@@ -38,24 +67,44 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
   open,
   categories,
   transactions = [],
+  customRules = [],
+  visionConfig,
   defaultSource,
   defaultAccountId,
   defaultBankName,
   onClose,
   onSave,
+  onSaveBatch,
+  onOpenSettings,
+  onRefreshVisionUsage,
+  onNotify,
 }) => {
+  const screenshotInputRef = useRef<HTMLInputElement>(null);
   const [type, setType] = useState<TransactionType>('expense');
   const [selectedCatId, setSelectedCatId] = useState<string>('food');
   const [expression, setExpression] = useState<string>('0');
   const [note, setNote] = useState<string>('');
   const [date, setDate] = useState<string>(() => getTodayDateString());
   const [source, setSource] = useState<BillSource>(defaultSource || 'manual');
+  const [recognizedBankName, setRecognizedBankName] = useState<string | undefined>(undefined);
+  const [recognizedTime, setRecognizedTime] = useState<string | undefined>(undefined);
   const [showAllCats, setShowAllCats] = useState(false);
   const [catQuery, setCatQuery] = useState('');
+
+  // 截图识图填单状态
+  const [scanning, setScanning] = useState(false);
+  const [scanStatus, setScanStatus] = useState<string | null>(null);
+  const [scanError, setScanError] = useState<string | null>(null);
+  const [scannedBills, setScannedBills] = useState<QuickAddVisionBill[]>([]);
 
   useEffect(() => {
     if (open) {
       setSource(defaultSource || 'manual');
+      setRecognizedBankName(undefined);
+      setRecognizedTime(undefined);
+      setScanStatus(null);
+      setScanError(null);
+      setScannedBills([]);
     }
   }, [open, defaultSource]);
 
@@ -140,6 +189,106 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
     });
   };
 
+  const applyVisionBillToForm = (bill: QuickAddVisionBill) => {
+    setType(bill.type);
+    setSelectedCatId(bill.categoryId);
+    setExpression(String(bill.amount));
+    setNote(bill.title);
+    if (bill.date) setDate(bill.date);
+    setSource(bill.source);
+    setRecognizedBankName(bill.bankName);
+    setRecognizedTime(bill.time);
+  };
+
+  const handleScreenshotUpload = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    const file = files[0];
+    if (!visionConfig?.apiKey?.trim()) {
+      setScanError('请先在「设置 → AI 识别」填写免费视觉 AI Key（如智谱 glm-4v-flash）');
+      if (screenshotInputRef.current) screenshotInputRef.current.value = '';
+      return;
+    }
+
+    setScanning(true);
+    setScanError(null);
+    setScanStatus('正在准备截图...');
+    setScannedBills([]);
+    try {
+      const bills = await extractQuickAddBillsFromImage(
+        file,
+        categories,
+        customRules,
+        transactions,
+        visionConfig,
+        (msg) => setScanStatus(msg)
+      );
+      onRefreshVisionUsage?.();
+      if (bills.length === 0) {
+        setScanStatus(null);
+        setScanError('未在截图中识别到有效支付金额，请确认上传的是清晰的支付凭证或订单截图');
+        return;
+      }
+
+      setScannedBills(bills);
+      applyVisionBillToForm(bills[0]);
+      triggerHaptic('success');
+      setScanStatus(
+        bills.length === 1
+          ? `已从截图自动填入：¥${bills[0].amount} · ${bills[0].title}`
+          : `共识别出 ${bills.length} 笔，已填入第 1 笔（可点选切换或一键全部记入）`
+      );
+    } catch (err) {
+      setScanStatus(null);
+      setScanError(err instanceof Error ? err.message : '截图识别失败，请稍后重试');
+    } finally {
+      setScanning(false);
+      if (screenshotInputRef.current) screenshotInputRef.current.value = '';
+    }
+  };
+
+  const handleSaveAllScanned = () => {
+    if (scannedBills.length === 0) return;
+    const fallbackDate = getTodayDateString();
+    const fallbackTime = getCurrentTimeString();
+
+    const batch: Array<Omit<Transaction, 'id'>> = scannedBills.map((b) => {
+      const dStr = b.date || fallbackDate;
+      const tStr = b.time || fallbackTime;
+      const [y, m, d] = dStr.split('-').map(Number);
+      const [hh, mm] = tStr.split(':').map(Number);
+      const ts = new Date(y, m - 1, d, hh || 0, mm || 0).getTime();
+      return {
+        type: b.type,
+        amount: b.amount,
+        categoryId: b.categoryId,
+        title: b.title,
+        merchant: b.merchant,
+        product: b.product,
+        note: b.title,
+        date: dStr,
+        time: tStr,
+        timestamp: Number.isFinite(ts) ? ts : Date.now(),
+        source: b.source,
+        bankName: b.source === 'bank' ? b.bankName : undefined,
+        matchReason: 'ai_classified',
+      };
+    });
+
+    if (onSaveBatch) {
+      onSaveBatch(batch);
+    } else {
+      for (const tx of batch) onSave(tx);
+    }
+    triggerHaptic('success');
+    setExpression('0');
+    setNote('');
+    setDate(getTodayDateString());
+    setScannedBills([]);
+    setScanStatus(null);
+    onNotify?.(`已通过截图一键记入 ${batch.length} 笔账单`);
+    onClose();
+  };
+
   const handleSubmit = () => {
     const computed = evaluateExpression(expression);
     if (hasOperator) {
@@ -148,7 +297,7 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
     }
     if (computed <= 0 || !activeCategory) return;
 
-    const time = getCurrentTimeString();
+    const time = recognizedTime || getCurrentTimeString();
     const [y, m, d] = date.split('-').map(Number);
     const [hh, mm] = time.split(':').map(Number);
     const timestamp = new Date(y, m - 1, d, hh, mm).getTime();
@@ -167,8 +316,8 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
         defaultAccountId && (!defaultSource || source === defaultSource)
           ? defaultAccountId
           : undefined,
-      bankName: source === 'bank' ? defaultBankName : undefined,
-      matchReason: 'manual',
+      bankName: source === 'bank' ? recognizedBankName || defaultBankName : undefined,
+      matchReason: scannedBills.length > 0 ? 'ai_classified' : 'manual',
     });
 
     // 重置状态并关闭
@@ -176,6 +325,9 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
     setExpression('0');
     setNote('');
     setDate(getTodayDateString());
+    setScannedBills([]);
+    setScanStatus(null);
+    setScanError(null);
     onClose();
   };
 
@@ -183,11 +335,11 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/45 backdrop-blur-[2px] animate-fade-in">
       <div className="w-full max-w-[430px] bg-white dark:bg-[#131620] rounded-t-[28px] shadow-2xl overflow-hidden animate-sheet-up flex flex-col max-h-[92dvh]">
         {/* 顶栏 */}
-        <div className="flex items-center justify-between px-4 pt-3.5 pb-2.5 border-b border-slate-100 dark:border-white/[0.06]">
+        <div className="flex items-center justify-between px-4 pt-3.5 pb-2.5 border-b border-slate-100 dark:border-white/[0.06] gap-2">
           <button
             type="button"
             onClick={onClose}
-            className="w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:bg-slate-100 dark:hover:bg-white/[0.06] cursor-pointer"
+            className="w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:bg-slate-100 dark:hover:bg-white/[0.06] cursor-pointer shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
@@ -209,8 +361,90 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
             ))}
           </div>
 
-          <div className="w-8" />
+          <input
+            ref={screenshotInputRef}
+            type="file"
+            accept="image/*"
+            className="hidden"
+            onChange={(e) => void handleScreenshotUpload(e.target.files)}
+          />
+          <button
+            type="button"
+            disabled={scanning}
+            onClick={() => screenshotInputRef.current?.click()}
+            className="h-8 px-2.5 rounded-full bg-violet-600/12 hover:bg-violet-600/20 dark:bg-violet-500/20 dark:hover:bg-violet-500/30 text-violet-700 dark:text-violet-300 text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 active:scale-95 transition-transform disabled:opacity-60 cursor-pointer"
+            title="上传支付截图或小票，自动提取金额、日期与分类"
+          >
+            {scanning ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Camera className="w-3.5 h-3.5" />
+            )}
+            <span>{scanning ? '识图中' : '识图填单'}</span>
+          </button>
         </div>
+
+        {/* 截图识图进度 / 结果 / 多笔快选提示条 */}
+        {(scanning || scanStatus || scanError) && (
+          <div className="px-4 pt-2">
+            {scanError ? (
+              <div className="rounded-xl bg-rose-500/10 border border-rose-500/25 px-3 py-2 flex items-center justify-between gap-2 text-[11px] text-rose-600 dark:text-rose-300">
+                <span className="leading-snug">{scanError}</span>
+                {onOpenSettings && scanError.includes('设置') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenSettings();
+                    }}
+                    className="px-2 py-1 rounded-lg bg-rose-600 text-white text-[10px] font-semibold shrink-0 cursor-pointer"
+                  >
+                    去配置
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="rounded-xl bg-violet-500/10 dark:bg-violet-500/15 border border-violet-500/20 px-3 py-2 space-y-1.5">
+                <div className="flex items-center gap-1.5 text-[11px] font-medium text-violet-800 dark:text-violet-200">
+                  {scanning ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                  ) : (
+                    <Sparkles className="w-3.5 h-3.5 shrink-0 text-violet-500" />
+                  )}
+                  <span className="truncate">{scanStatus}</span>
+                </div>
+
+                {scannedBills.length > 1 && (
+                  <div className="flex items-center justify-between gap-2 pt-0.5">
+                    <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+                      {scannedBills.map((b, idx) => (
+                        <button
+                          key={`${b.title}_${b.amount}_${idx}`}
+                          type="button"
+                          onClick={() => applyVisionBillToForm(b)}
+                          className={`px-2 py-0.5 rounded-lg text-[10px] font-semibold shrink-0 cursor-pointer ${
+                            note === b.title && expression === String(b.amount)
+                              ? 'bg-violet-600 text-white'
+                              : 'bg-white/80 dark:bg-white/[0.08] text-slate-700 dark:text-slate-200'
+                          }`}
+                        >
+                          {b.title.slice(0, 8)} ¥{b.amount}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleSaveAllScanned}
+                      className="px-2.5 py-1 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-[10px] font-semibold shrink-0 cursor-pointer"
+                    >
+                      一键全部记入({scannedBills.length})
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* 分类选择网格（常用置顶 + 折叠展开 + 快捷搜索） */}
         <div className="px-4 pt-2.5 pb-2 overflow-y-auto no-scrollbar max-h-[235px]">

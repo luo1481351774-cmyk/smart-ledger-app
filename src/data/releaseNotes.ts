@@ -5,12 +5,22 @@ export interface ReleaseNoteEntry {
   highlights: string[];
 }
 
-export const APP_VERSION = '1.6.0';
+export const APP_VERSION = '1.6.1';
 
 /** 云端版本公告牌地址（安卓 APK 启动时自动检测此地址，发现新版即弹窗一键下载覆盖升级） */
 export const REMOTE_VERSION_URL = 'https://qingzhang-share.pages.dev/version.json';
 
 export const RELEASE_NOTES: ReleaseNoteEntry[] = [
+  {
+    version: '1.6.1',
+    date: '2026-12-27',
+    title: '轻账 v1.6.1 新增记账页「识图填单」一键截图记账',
+    highlights: [
+      '「记一笔」弹窗右上角新增「识图填单」入口：直接上传微信/支付宝付款截图、外卖/电商订单页或线下小票，自动提取收支类型、实付金额、备注、日期时间与支付渠道',
+      '优先结合你的本地自定义规则与历史消费习惯自动匹配分类，支持单笔直接回填及多笔订单截图一键全部记入',
+      '自动忽略已退款/已取消订单，未配置视觉 AI Key 时提供一键直达设置入口',
+    ],
+  },
   {
     version: '1.6.0',
     date: '2026-12-27',

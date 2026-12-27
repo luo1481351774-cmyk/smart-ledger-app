@@ -531,6 +531,8 @@ export function App() {
           open={quickAddOpen}
           categories={store.categories}
           transactions={store.transactions}
+          customRules={store.customRules}
+          visionConfig={store.visionConfig}
           defaultSource={quickAddPreset?.source}
           defaultAccountId={quickAddPreset?.accountId}
           defaultBankName={quickAddPreset?.bankName}
@@ -543,6 +545,13 @@ export function App() {
             setSelectedMonth(tx.date.slice(0, 7));
             showToast('已记入账单');
           }}
+          onSaveBatch={(txs) => {
+            for (const tx of txs) store.addTransaction(tx);
+            if (txs.length > 0) setSelectedMonth(txs[0].date.slice(0, 7));
+          }}
+          onOpenSettings={() => setActiveTab('manage')}
+          onRefreshVisionUsage={store.refreshVisionUsage}
+          onNotify={showToast}
         />
 
         {/* 账单编辑与规则记忆弹窗 */}

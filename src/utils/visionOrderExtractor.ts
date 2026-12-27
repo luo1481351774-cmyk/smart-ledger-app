@@ -1,5 +1,6 @@
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import {
+  BillSource,
   Category,
   CategoryRule,
   ParsedBillItem,
@@ -2035,4 +2036,270 @@ export async function extractBankBillFromTextWithAI(
     customRules,
     categories
   );
+}
+
+// ==================== 新增记账：截图直接识图填单 ====================
+
+export interface QuickAddVisionBill {
+  type: TransactionType;
+  amount: number;
+  title: string;
+  merchant?: string;
+  product?: string;
+  date?: string;
+  time?: string;
+  source: BillSource;
+  bankName?: string;
+  categoryId: string;
+}
+
+const QUICK_ADD_VISION_SYSTEM_PROMPT = `你是中国记账软件「轻账」的支付截图识别助手。用户会上传微信支付/支付宝/银行卡付款凭证、美团/淘宝/拼多多/京东订单页或线下消费小票截图。
+请精确提取截图中的记账信息，严格仅输出一个纯 JSON 对象（不要任何 Markdown 代码块或多余文字）：
+{
+  "bills": [
+    {
+      "type": "expense 或 income（消费/付款填 expense；收款/红包收入/工资/返现填 income）",
+      "amount": 32.5,
+      "merchant": "商户名或对方名称，可留空",
+      "product": "具体商品名或消费内容，尽量简洁明确",
+      "date": "YYYY-MM-DD（截图有明确日期则填，若只有月日如 12-27 则补全年份，无日期留空）",
+      "time": "HH:mm（截图有则填，无则留空）",
+      "source": "wechat | alipay | bank | manual（微信支付填 wechat，支付宝填 alipay，银行卡/云闪付填 bank，小票或无法判断填 manual）",
+      "bankName": "仅当 source 为 bank 且可识别具体银行名（如 招商银行/工商银行）时填写",
+      "categoryId": "从用户提供的分类列表中选择最精准的 categoryId"
+    }
+  ]
+}
+规则：
+1. amount 必须是正数实付金额（优先「实付/实付款/付款金额」，不要取原价或优惠金额）。
+2. 若截图明确标注「已退款 / 退款成功 / 交易关闭 / 已取消」，忽略该条不要输出。
+3. 一张图通常只有 1 笔支付，若截图为多笔订单列表可全部提取。`;
+
+function normalizeQuickAddDate(raw?: string): string | undefined {
+  const s = (raw || '').trim();
+  if (!s) return undefined;
+  const full = s.match(/(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})/);
+  if (full) {
+    const mm = full[2].padStart(2, '0');
+    const dd = full[3].padStart(2, '0');
+    return `${full[1]}-${mm}-${dd}`;
+  }
+  const md = s.match(/^(\d{1,2})[-/.月](\d{1,2})日?$/);
+  if (md) {
+    const yr = new Date().getFullYear();
+    return `${yr}-${md[1].padStart(2, '0')}-${md[2].padStart(2, '0')}`;
+  }
+  return undefined;
+}
+
+function normalizeQuickAddSource(raw?: string, hintText = ''): BillSource {
+  const s = `${raw || ''} ${hintText}`.toLowerCase();
+  if (s.includes('wechat') || s.includes('微信') || s.includes('财付通')) return 'wechat';
+  if (s.includes('alipay') || s.includes('支付宝') || s.includes('花呗')) return 'alipay';
+  if (s.includes('bank') || s.includes('银行') || s.includes('储蓄卡') || s.includes('信用卡')) {
+    return 'bank';
+  }
+  return 'manual';
+}
+
+export function parseQuickAddBillsFromAIContent(
+  content: string,
+  categories: Category[],
+  customRules: CategoryRule[] = [],
+  existingTransactions: Transaction[] = []
+): QuickAddVisionBill[] {
+  const trimmed = (content || '').trim();
+  if (!trimmed) return [];
+
+  let jsonText = trimmed;
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenced) {
+    jsonText = fenced[1].trim();
+  } else {
+    const startObj = trimmed.indexOf('{');
+    const endObj = trimmed.lastIndexOf('}');
+    const startArr = trimmed.indexOf('[');
+    const endArr = trimmed.lastIndexOf(']');
+    if (startObj !== -1 && endObj > startObj && (startArr === -1 || startObj < startArr)) {
+      jsonText = trimmed.slice(startObj, endObj + 1);
+    } else if (startArr !== -1 && endArr > startArr) {
+      jsonText = trimmed.slice(startArr, endArr + 1);
+    }
+  }
+
+  let rawList: unknown[] = [];
+  try {
+    const parsed = JSON.parse(jsonText) as unknown;
+    if (Array.isArray(parsed)) {
+      rawList = parsed;
+    } else if (parsed && typeof parsed === 'object') {
+      const obj = parsed as Record<string, unknown>;
+      if (Array.isArray(obj.bills)) rawList = obj.bills;
+      else if (Array.isArray(obj.items)) rawList = obj.items;
+      else if (Array.isArray(obj.orders)) rawList = obj.orders;
+      else if (typeof obj.amount === 'number' || typeof obj.amount === 'string') rawList = [obj];
+    }
+  } catch {
+    return [];
+  }
+
+  const validCatMap = new Map(categories.map((c) => [c.id, c]));
+  const learningIndex =
+    existingTransactions.length > 0 ? buildLocalLearningIndex(existingTransactions) : undefined;
+
+  const results: QuickAddVisionBill[] = [];
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const rawAmt =
+      typeof rec.amount === 'number'
+        ? rec.amount
+        : Number.parseFloat(String(rec.amount || '').replace(/[^0-9.-]/g, ''));
+    if (!Number.isFinite(rawAmt) || rawAmt <= 0) continue;
+    const amount = Math.round(Math.abs(rawAmt) * 100) / 100;
+
+    const statusText = String(rec.status || '');
+    if (statusText && REFUNDED_ORDER_STATUS_RE.test(statusText)) continue;
+
+    const type: TransactionType =
+      String(rec.type || '').toLowerCase() === 'income' ? 'income' : 'expense';
+    const merchant = String(rec.merchant || rec.shop || '').trim() || undefined;
+    const product = String(rec.product || rec.title || rec.name || rec.note || '').trim() || undefined;
+    const title =
+      merchant && product && !product.includes(merchant)
+        ? `${merchant} · ${product}`.slice(0, 40)
+        : (product || merchant || (type === 'income' ? '截图收入' : '截图消费')).slice(0, 40);
+
+    const date = normalizeQuickAddDate(String(rec.date || ''));
+    const rawTime = String(rec.time || '').trim();
+    const timeMatch = rawTime.match(/(\d{1,2}):(\d{2})/);
+    const time = timeMatch
+      ? `${timeMatch[1].padStart(2, '0')}:${timeMatch[2]}`
+      : undefined;
+    const source = normalizeQuickAddSource(
+      String(rec.source || ''),
+      `${merchant || ''} ${product || ''} ${String(rec.bankName || '')}`
+    );
+    const bankName = String(rec.bankName || '').trim() || undefined;
+
+    // 先跑本地规则引擎（尊重用户的自定义规则与历史习惯），本地未命中时采纳 AI 推荐分类
+    const localCat = categorizeTransaction(
+      { type, amount, merchant, product, note: title },
+      customRules,
+      categories,
+      learningIndex
+    );
+    const aiCatId = String(rec.categoryId || '').trim();
+    const aiCatValid =
+      aiCatId && validCatMap.get(aiCatId)?.type === type ? aiCatId : undefined;
+
+    const fallbackId = type === 'income' ? 'other_income' : 'other_expense';
+    const finalCatId =
+      localCat.categoryId !== fallbackId && localCat.confidence !== 'low'
+        ? localCat.categoryId
+        : aiCatValid || localCat.categoryId || fallbackId;
+
+    results.push({
+      type,
+      amount,
+      title,
+      merchant,
+      product,
+      date,
+      time,
+      source,
+      bankName,
+      categoryId: finalCatId,
+    });
+  }
+
+  return results;
+}
+
+export async function extractQuickAddBillsFromImage(
+  file: File,
+  categories: Category[],
+  customRules: CategoryRule[],
+  existingTransactions: Transaction[],
+  config: VisionAIConfig,
+  onProgress?: (msg: string) => void
+): Promise<QuickAddVisionBill[]> {
+  if (!config.apiKey.trim()) {
+    throw new Error('请先在「设置 → AI 识别」中配置免费视觉 AI API Key（如智谱 glm-4v-flash）');
+  }
+  const effectiveModel = normalizeModelForProvider(config.presetId, config.endpoint, config.model);
+  if (isTextOnlyModel(config)) {
+    throw new Error(
+      `当前模型 ${effectiveModel} 为纯文本模型不支持看图，请在设置中切换到 glm-4v-flash 等视觉模型`
+    );
+  }
+
+  onProgress?.('正在高清预处理截图...');
+  const slices = await prepareImageSlicesForVision(file, 1280);
+  const firstSlice = slices[0];
+  if (!firstSlice) {
+    throw new Error('未能读取图片内容，请重试');
+  }
+
+  const expenseCats = categories
+    .filter((c) => c.type === 'expense')
+    .map((c) => `${c.id}:${c.name}`)
+    .join('、');
+  const incomeCats = categories
+    .filter((c) => c.type === 'income')
+    .map((c) => `${c.id}:${c.name}`)
+    .join('、');
+  const today = new Date().toISOString().slice(0, 10);
+
+  onProgress?.(`正在用 ${effectiveModel} 识图提取金额与分类...`);
+
+  const response = await postJsonWithTimeoutAndRetry(
+    config.endpoint,
+    {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${config.apiKey.trim()}`,
+    },
+    {
+      model: effectiveModel,
+      temperature: 0.05,
+      messages: [
+        { role: 'system', content: QUICK_ADD_VISION_SYSTEM_PROMPT },
+        {
+          role: 'user',
+          content: [
+            {
+              type: 'text',
+              text: `今天日期是 ${today}。\n支出可选分类：${expenseCats}\n收入可选分类：${incomeCats}\n请提取这张截图中的支付/消费信息并返回纯 JSON：`,
+            },
+            {
+              type: 'image_url',
+              image_url: { url: firstSlice.dataUrl },
+            },
+          ],
+        },
+      ],
+    },
+    { timeoutMs: 45000, maxRetries: 1 }
+  );
+
+  const respText = await response.text();
+  if (!response.ok) {
+    if (response.status === 401) {
+      throw new Error('视觉 AI 鉴权失败（401），请检查「设置 → AI 识别」中的 API Key');
+    }
+    throw new Error(`识图失败（HTTP ${response.status}）：${respText.slice(0, 120)}`);
+  }
+
+  const payload = JSON.parse(respText) as {
+    choices?: Array<{ message?: { content?: string } }>;
+    usage?: { total_tokens?: number };
+  };
+  recordVisionUsage({
+    calls: 1,
+    images: 1,
+    tokens: payload.usage?.total_tokens ?? 900,
+  });
+
+  const content = payload.choices?.[0]?.message?.content || '';
+  return parseQuickAddBillsFromAIContent(content, categories, customRules, existingTransactions);
 }
