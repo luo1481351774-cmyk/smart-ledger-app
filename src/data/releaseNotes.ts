@@ -5,12 +5,23 @@ export interface ReleaseNoteEntry {
   highlights: string[];
 }
 
-export const APP_VERSION = '1.6.1';
+export const APP_VERSION = '1.6.2';
 
 /** 云端版本公告牌地址（安卓 APK 启动时自动检测此地址，发现新版即弹窗一键下载覆盖升级） */
 export const REMOTE_VERSION_URL = 'https://qingzhang-share.pages.dev/version.json';
 
 export const RELEASE_NOTES: ReleaseNoteEntry[] = [
+  {
+    version: '1.6.2',
+    date: '2026-12-27',
+    title: '轻账 v1.6.2 饮食足迹统计、自动记账分享直导与全站流畅度大升级',
+    highlights: [
+      '统计页新增「饮食足迹 · 吃了什么」：按月/按年/全部自动统计 18 类常见美食次数与花费（汉堡炸鸡、咖啡、奶茶果茶、米饭快餐、面条、火锅、烧烤、水果等），点击可展开每餐明细',
+      '新增系统「分享到轻账」直导（相册/微信截图直达识图填单，PDF/Excel/CSV 账单直达导入预览）与安卓「通知栏纯本地自动记账」（默认关闭，可在设置 → AI 识别按需开启，不上传云端）',
+      '钱包体验升级：记忆上次停靠的银行卡、编辑卡片支持上下调整卡叠顺序，并与账单页、统计页、环形图全站同步「隐藏金额」隐私遮罩',
+      '稳定性与流畅度全面加固：修复原生自动记账事件重复绑定、补齐高清卡面 IndexedDB 恢复防丢、升级紧急备份导出，首屏主包瘦身 56 kB、PDF 解析彻底按需懒加载、长账单开启离屏裁剪丝滑滚动',
+    ],
+  },
   {
     version: '1.6.1',
     date: '2026-12-27',

@@ -9,6 +9,8 @@ import {
 } from '../data/sampleBills';
 import { CategoryRule, Transaction, WalletAccount } from '../types/ledger';
 import { parseBillArrayBuffer, parseBillRows, parseBillText } from '../utils/billParser';
+import { computeFoodSummary } from '../utils/foodSummary';
+import { parsePaymentNotification } from '../utils/paymentNotificationParser';
 import { reconstructPdfTableRows } from '../utils/pdfBillParser';
 import { computeWalletSnapshot } from '../utils/walletEngine';
 import { buildLocalLearningIndex, categorizeTransaction } from '../utils/categorizer';
@@ -1118,5 +1120,79 @@ describe('WeChat Pay & Alipay Bill Parser + Auto-Categorizer', () => {
     expect(parsed[1].type).toBe('income');
     expect(parsed[1].amount).toBe(200);
     expect(parsed[1].categoryId).toBe('red_packet');
+  });
+
+  it('summarizes food varieties and meal counts accurately (e.g. burgers, rice, milk tea)', () => {
+    const foodTxs: Transaction[] = [
+      { id: 'f1', type: 'expense', amount: 35, categoryId: 'food', title: '麦当劳双层吉士汉堡', date: '2026-12-02', time: '12:10', timestamp: 1, source: 'wechat' },
+      { id: 'f2', type: 'expense', amount: 28, categoryId: 'food', title: '塔斯汀中国汉堡', date: '2026-12-05', time: '18:20', timestamp: 2, source: 'alipay' },
+      { id: 'f3', type: 'expense', amount: 22, categoryId: 'food', title: '隆江猪脚饭米饭套餐', date: '2026-12-06', time: '12:00', timestamp: 3, source: 'wechat' },
+      { id: 'f4', type: 'expense', amount: 25, categoryId: 'food', title: '黄焖鸡米饭', date: '2026-12-08', time: '12:30', timestamp: 4, source: 'wechat' },
+      { id: 'f5', type: 'expense', amount: 24, categoryId: 'food', title: '老乡鸡盖饭', date: '2026-12-10', time: '19:00', timestamp: 5, source: 'alipay' },
+      { id: 'f6', type: 'expense', amount: 18, categoryId: 'food', title: '霸王茶姬伯牙绝弦', date: '2026-12-11', time: '15:00', timestamp: 6, source: 'wechat' },
+      { id: 'f7', type: 'expense', amount: 0, categoryId: 'food', title: '汉堡王退款', date: '2026-12-12', time: '12:00', timestamp: 7, source: 'wechat', isRefunded: true },
+    ];
+
+    const summary = computeFoodSummary(foodTxs, {
+      scope: 'month',
+      selectedMonth: '2026-12',
+      selectedYear: '2026',
+    });
+
+    expect(summary.totalMeals).toBe(6);
+    expect(summary.favorite?.id).toBe('rice');
+    expect(summary.favorite?.count).toBe(3);
+    const burger = summary.varieties.find((v) => v.id === 'burger');
+    expect(burger?.count).toBe(2);
+    expect(burger?.totalAmount).toBe(63);
+    const tea = summary.varieties.find((v) => v.id === 'milktea');
+    expect(tea?.count).toBe(1);
+  });
+
+  it('parses Android payment notifications locally and extracts bank balances while ignoring OTP/ads', () => {
+    const wxPay = parsePaymentNotification({
+      id: 'n1',
+      packageName: 'com.tencent.mm',
+      title: '微信支付',
+      text: '微信支付：您向瑞幸咖啡支付了18.50元',
+      timestamp: new Date(2026, 11, 27, 9, 30).getTime(),
+    });
+    expect(wxPay?.type).toBe('expense');
+    expect(wxPay?.amount).toBe(18.5);
+    expect(wxPay?.source).toBe('wechat');
+    expect(wxPay?.merchant).toBe('瑞幸咖啡');
+
+    const wxRecv = parsePaymentNotification({
+      id: 'n2',
+      packageName: 'com.tencent.mm',
+      title: '微信支付',
+      text: '微信支付收款200.00元',
+      timestamp: new Date(2026, 11, 27, 10, 0).getTime(),
+    });
+    expect(wxRecv?.type).toBe('income');
+    expect(wxRecv?.amount).toBe(200);
+
+    const bankSms = parsePaymentNotification({
+      id: 'n3',
+      packageName: 'com.android.mms',
+      title: '95555',
+      text: '【招商银行】您尾号3321账户12月27日12:30消费人民币58.00元，商户：优衣库，余额12,340.50元',
+      timestamp: new Date(2026, 11, 27, 12, 30).getTime(),
+    });
+    expect(bankSms?.type).toBe('expense');
+    expect(bankSms?.amount).toBe(58);
+    expect(bankSms?.source).toBe('bank');
+    expect(bankSms?.bankName).toBe('招商银行');
+    expect(bankSms?.merchant).toBe('优衣库');
+    expect(bankSms?.latestBankBalance?.balance).toBe(12340.5);
+
+    const otp = parsePaymentNotification({
+      id: 'n4',
+      packageName: 'com.android.mms',
+      title: '95555',
+      text: '【招商银行】验证码 839201，您正在支付100.00元，请勿泄露。',
+      timestamp: Date.now(),
+    });
+    expect(otp).toBeNull();
   });
 });

@@ -10,6 +10,10 @@
  * - 无标准表头时的正则行级兜底解析
  */
 
+import { PdfPasswordRequiredError } from './pdfErrors';
+
+export { PdfPasswordRequiredError };
+
 export interface PdfTextSpan {
   x: number;
   y: number;
@@ -20,20 +24,6 @@ export interface PdfTextSpan {
 export interface PdfPageItems {
   pageIndex: number;
   items: PdfTextSpan[];
-}
-
-export class PdfPasswordRequiredError extends Error {
-  public readonly incorrect: boolean;
-
-  constructor(incorrect = false) {
-    super(
-      incorrect
-        ? 'PDF 解密密码不正确，请重新输入（常见为银行短信密码或身份证后 6 位）'
-        : '该 PDF 账单已加密，请输入打开密码（常见为银行短信密码或身份证后 6 位）'
-    );
-    this.name = 'PdfPasswordRequiredError';
-    this.incorrect = incorrect;
-  }
 }
 
 const DATE_CELL_START_RE =

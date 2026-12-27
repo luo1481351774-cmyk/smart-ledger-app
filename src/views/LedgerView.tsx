@@ -4,6 +4,8 @@ import {
   Camera,
   ChevronLeft,
   ChevronRight,
+  Eye,
+  EyeOff,
   FileUp,
   Loader2,
   Moon,
@@ -27,6 +29,115 @@ import { isPendingReviewBill, isUnclearBill } from '../utils/orderMatcher';
 
 const LIST_PAGE_SIZE = 60;
 
+interface TransactionRowProps {
+  tx: Transaction;
+  cat?: Category;
+  privacyHidden: boolean;
+  onSelect: (tx: Transaction) => void;
+}
+
+const TransactionRow = React.memo<TransactionRowProps>(
+  ({ tx, cat, privacyHidden, onSelect }) => {
+    const missingDetail = isUnclearBill(tx);
+    const isUncertain = !missingDetail && isPendingReviewBill(tx);
+
+    return (
+      <button
+        type="button"
+        onClick={() => onSelect(tx)}
+        className={`w-full px-4 py-3 flex items-center gap-3 text-left hover:bg-slate-50/70 dark:hover:bg-white/[0.02] active:bg-slate-100/70 dark:active:bg-white/[0.04] transition-colors cursor-pointer ${
+          tx.isRefunded ? 'opacity-75' : ''
+        }`}
+      >
+        <CategoryIcon
+          icon={cat?.icon || 'Tag'}
+          color={cat?.color || '#64748B'}
+          size="md"
+        />
+
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center gap-1.5">
+            <span className="text-[14px] font-semibold text-slate-900 dark:text-white truncate">
+              {tx.title}
+            </span>
+            {tx.isRefunded && (
+              <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-teal-500/15 text-teal-700 dark:text-teal-300 shrink-0">
+                退款
+              </span>
+            )}
+            {!tx.isRefunded && tx.refundedAmount && tx.refundedAmount > 0 && (
+              <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-teal-500/12 text-teal-700 dark:text-teal-300 shrink-0">
+                部分退款
+              </span>
+            )}
+            {missingDetail && (
+              <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-violet-500/15 text-violet-700 dark:text-violet-300 shrink-0">
+                缺明细·AI补全
+              </span>
+            )}
+            {isUncertain && (
+              <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-amber-500/15 text-amber-700 dark:text-amber-300 shrink-0">
+                待确认
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5 mt-0.5 text-[11px] text-slate-400">
+            <span
+              className="font-medium shrink-0"
+              style={{ color: cat?.color || '#64748B' }}
+            >
+              {cat?.name || '其他'}
+            </span>
+            <span>·</span>
+            <span
+              className={`shrink-0 ${
+                tx.source === 'wechat'
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : tx.source === 'alipay'
+                  ? 'text-blue-600 dark:text-blue-400'
+                  : tx.source === 'bank'
+                  ? 'text-amber-600 dark:text-amber-400'
+                  : 'text-slate-400'
+              }`}
+            >
+              {getSourceLabel(tx.source, tx.bankName)}
+            </span>
+            <span>·</span>
+            <span className="tabular-nums shrink-0">{tx.time}</span>
+            {tx.note && tx.note !== tx.title && (
+              <span className="truncate text-slate-400/90">· {tx.note}</span>
+            )}
+          </div>
+        </div>
+
+        <div className="text-right shrink-0">
+          <div
+            className={`text-[15px] font-bold tabular-nums ${
+              tx.isRefunded
+                ? 'text-slate-400 dark:text-slate-500'
+                : tx.type === 'income'
+                ? 'text-emerald-600 dark:text-emerald-400'
+                : 'text-slate-900 dark:text-white'
+            }`}
+          >
+            {privacyHidden
+              ? '••••'
+              : tx.isRefunded
+              ? '¥0.00'
+              : `${tx.type === 'income' ? '+' : '-'}¥${formatCompactNumber(tx.amount)}`}
+          </div>
+          {!privacyHidden && tx.originalAmount && tx.originalAmount > tx.amount && (
+            <div className="text-[10px] text-slate-400 line-through tabular-nums">
+              ¥{formatCompactNumber(tx.originalAmount)}
+            </div>
+          )}
+        </div>
+      </button>
+    );
+  }
+);
+
 interface LedgerViewProps {
   transactions: Transaction[];
   categories: Category[];
@@ -36,6 +147,8 @@ interface LedgerViewProps {
   onChangeCategoryFilter: (catId: string | null) => void;
   isDark: boolean;
   onToggleTheme: () => void;
+  privacyHidden?: boolean;
+  onTogglePrivacy?: () => void;
   onSelectTransaction: (tx: Transaction) => void;
   onGoImport: () => void;
   onOpenQuickAdd: () => void;
@@ -44,7 +157,7 @@ interface LedgerViewProps {
   aiClassifying?: boolean;
 }
 
-export const LedgerView: React.FC<LedgerViewProps> = ({
+export const LedgerView: React.FC<LedgerViewProps> = React.memo(({
   transactions,
   categories,
   selectedMonth,
@@ -53,6 +166,8 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
   onChangeCategoryFilter,
   isDark,
   onToggleTheme,
+  privacyHidden = false,
+  onTogglePrivacy,
   onSelectTransaction,
   onGoImport,
   onOpenQuickAdd,
@@ -227,6 +342,17 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
               <FileUp className="w-3 h-3" />
               <span>导入</span>
             </button>
+            {onTogglePrivacy && (
+              <button
+                type="button"
+                onClick={onTogglePrivacy}
+                className="w-7 h-7 rounded-xl bg-slate-100/90 dark:bg-white/[0.07] text-slate-600 dark:text-slate-300 flex items-center justify-center cursor-pointer"
+                aria-label={privacyHidden ? '显示金额' : '隐藏金额'}
+                title={privacyHidden ? '显示金额' : '隐藏金额'}
+              >
+                {privacyHidden ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+              </button>
+            )}
             <button
               type="button"
               onClick={onToggleTheme}
@@ -243,8 +369,14 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
           <div className="min-w-0">
             <div className="text-[11px] text-slate-400 font-medium">本月支出</div>
             <div className="text-[28px] leading-tight font-bold tracking-tight tabular-nums text-slate-900 dark:text-white mt-0.5 truncate">
-              <span className="text-base font-semibold mr-0.5 text-slate-400">¥</span>
-              {formatCompactNumber(monthSummary.expense)}
+              {privacyHidden ? (
+                <span className="tracking-widest">¥••••</span>
+              ) : (
+                <>
+                  <span className="text-base font-semibold mr-0.5 text-slate-400">¥</span>
+                  {formatCompactNumber(monthSummary.expense)}
+                </>
+              )}
             </div>
           </div>
 
@@ -252,14 +384,16 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
             <div className="text-right">
               <div className="text-[10px] text-slate-400">收入</div>
               <div className="text-xs font-semibold tabular-nums text-emerald-600 dark:text-emerald-400 mt-0.5">
-                ¥{formatCompactNumber(monthSummary.income)}
+                {privacyHidden ? '¥••••' : `¥${formatCompactNumber(monthSummary.income)}`}
               </div>
             </div>
             <div className="w-px h-6 bg-slate-100 dark:bg-white/[0.08]" />
             <div className="text-right">
               <div className="text-[10px] text-slate-400">结余</div>
               <div className="text-xs font-semibold tabular-nums text-slate-700 dark:text-slate-200 mt-0.5">
-                {monthSummary.balance >= 0 ? '+' : '-'}¥{formatCompactNumber(Math.abs(monthSummary.balance))}
+                {privacyHidden
+                  ? '¥••••'
+                  : `${monthSummary.balance >= 0 ? '+' : '-'}¥${formatCompactNumber(Math.abs(monthSummary.balance))}`}
               </div>
             </div>
           </div>
@@ -553,7 +687,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
           {groupedByDay.map((group) => (
             <div
               key={group.date}
-              className="bg-white dark:bg-[#131620] rounded-[22px] border border-slate-200/70 dark:border-white/[0.07] overflow-hidden"
+              className="ledger-day-card bg-white dark:bg-[#131620] rounded-[22px] border border-slate-200/70 dark:border-white/[0.07] overflow-hidden"
             >
               <div className="flex items-center justify-between px-4 py-2.5 bg-slate-50/80 dark:bg-white/[0.02] border-b border-slate-100 dark:border-white/[0.05]">
                 <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
@@ -561,116 +695,26 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                 </span>
                 <div className="flex items-center gap-2.5 text-[11px] tabular-nums text-slate-400">
                   {group.expense > 0 && (
-                    <span>支 ¥{formatCompactNumber(group.expense)}</span>
+                    <span>支 {privacyHidden ? '¥••' : `¥${formatCompactNumber(group.expense)}`}</span>
                   )}
                   {group.income > 0 && (
                     <span className="text-emerald-600 dark:text-emerald-400">
-                      收 ¥{formatCompactNumber(group.income)}
+                      收 {privacyHidden ? '¥••' : `¥${formatCompactNumber(group.income)}`}
                     </span>
                   )}
                 </div>
               </div>
 
               <div className="divide-y divide-slate-100 dark:divide-white/[0.05]">
-                {group.items.map((tx) => {
-                  const cat = categoryMap.get(tx.categoryId);
-                  const missingDetail = isUnclearBill(tx);
-                  const isUncertain = !missingDetail && isPendingReviewBill(tx);
-
-                  return (
-                    <button
-                      key={tx.id}
-                      type="button"
-                      onClick={() => onSelectTransaction(tx)}
-                      className={`w-full px-4 py-3 flex items-center gap-3 text-left hover:bg-slate-50/70 dark:hover:bg-white/[0.02] active:bg-slate-100/70 dark:active:bg-white/[0.04] transition-colors cursor-pointer ${
-                        tx.isRefunded ? 'opacity-75' : ''
-                      }`}
-                    >
-                      <CategoryIcon
-                        icon={cat?.icon || 'Tag'}
-                        color={cat?.color || '#64748B'}
-                        size="md"
-                      />
-
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-[14px] font-semibold text-slate-900 dark:text-white truncate">
-                            {tx.title}
-                          </span>
-                          {tx.isRefunded && (
-                            <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-teal-500/15 text-teal-700 dark:text-teal-300 shrink-0">
-                              退款
-                            </span>
-                          )}
-                          {!tx.isRefunded && tx.refundedAmount && tx.refundedAmount > 0 && (
-                            <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-teal-500/12 text-teal-700 dark:text-teal-300 shrink-0">
-                              部分退款
-                            </span>
-                          )}
-                          {missingDetail && (
-                            <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-violet-500/15 text-violet-700 dark:text-violet-300 shrink-0">
-                              缺明细·AI补全
-                            </span>
-                          )}
-                          {isUncertain && (
-                            <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-amber-500/15 text-amber-700 dark:text-amber-300 shrink-0">
-                              待确认
-                            </span>
-                          )}
-                        </div>
-
-                        <div className="flex items-center gap-1.5 mt-0.5 text-[11px] text-slate-400">
-                          <span
-                            className="font-medium shrink-0"
-                            style={{ color: cat?.color || '#64748B' }}
-                          >
-                            {cat?.name || '其他'}
-                          </span>
-                          <span>·</span>
-                          <span
-                            className={`shrink-0 ${
-                              tx.source === 'wechat'
-                                ? 'text-emerald-600 dark:text-emerald-400'
-                                : tx.source === 'alipay'
-                                ? 'text-blue-600 dark:text-blue-400'
-                                : tx.source === 'bank'
-                                ? 'text-amber-600 dark:text-amber-400'
-                                : 'text-slate-400'
-                            }`}
-                          >
-                            {getSourceLabel(tx.source, tx.bankName)}
-                          </span>
-                          <span>·</span>
-                          <span className="tabular-nums shrink-0">{tx.time}</span>
-                          {tx.note && tx.note !== tx.title && (
-                            <span className="truncate text-slate-400/90">· {tx.note}</span>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="text-right shrink-0">
-                        <div
-                          className={`text-[15px] font-bold tabular-nums ${
-                            tx.isRefunded
-                              ? 'text-slate-400 dark:text-slate-500'
-                              : tx.type === 'income'
-                              ? 'text-emerald-600 dark:text-emerald-400'
-                              : 'text-slate-900 dark:text-white'
-                          }`}
-                        >
-                          {tx.isRefunded
-                            ? '¥0.00'
-                            : `${tx.type === 'income' ? '+' : '-'}¥${formatCompactNumber(tx.amount)}`}
-                        </div>
-                        {tx.originalAmount && tx.originalAmount > tx.amount && (
-                          <div className="text-[10px] text-slate-400 line-through tabular-nums">
-                            ¥{formatCompactNumber(tx.originalAmount)}
-                          </div>
-                        )}
-                      </div>
-                    </button>
-                  );
-                })}
+                {group.items.map((tx) => (
+                  <TransactionRow
+                    key={tx.id}
+                    tx={tx}
+                    cat={categoryMap.get(tx.categoryId)}
+                    privacyHidden={privacyHidden}
+                    onSelect={onSelectTransaction}
+                  />
+                ))}
               </div>
             </div>
           ))}
@@ -688,4 +732,4 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
       )}
     </div>
   );
-};
+});

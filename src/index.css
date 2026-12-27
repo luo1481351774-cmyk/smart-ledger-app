@@ -81,6 +81,7 @@
 
 .animate-sheet-up {
   animation: sheetUp 0.24s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform, opacity;
 }
 
 .animate-fade-in {
@@ -89,6 +90,13 @@
 
 .animate-toast-in {
   animation: toastIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform, opacity;
+}
+
+/* 长账单按天分组离屏跳过布局与绘制，显著提升千笔账单上下快速滑动帧率 */
+.ledger-day-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 180px;
 }
 
 @keyframes guideBounceDown {

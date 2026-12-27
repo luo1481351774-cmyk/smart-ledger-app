@@ -1,5 +1,6 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BellRing,
   Camera,
   Check,
   ChevronDown,
@@ -38,6 +39,12 @@ import {
   TransactionType,
 } from '../types/ledger';
 import { downloadTextFile, exportTransactionsToCsv } from '../utils/format';
+import {
+  NotificationListenerStatus,
+  getNativeAutoStatus,
+  openNativeNotificationSettings,
+  setNativeAutoCaptureEnabled,
+} from '../utils/nativeAutoBridge';
 import {
   VISION_AI_PRESETS,
   VisionAIConfig,
@@ -78,6 +85,7 @@ interface ManageViewProps {
   onOpenUpdateNotice?: () => void;
   onOpenLegalDisclaimer?: () => void;
   onCheckUpdate?: () => void;
+  onSyncPendingAutoNotifications?: () => Promise<void>;
   onNotify: (msg: string) => void;
 }
 
@@ -113,9 +121,34 @@ export const ManageView: React.FC<ManageViewProps> = ({
   onOpenUpdateNotice,
   onOpenLegalDisclaimer,
   onCheckUpdate,
+  onSyncPendingAutoNotifications,
   onNotify,
 }) => {
   const restoreInputRef = useRef<HTMLInputElement>(null);
+
+  // 安卓通知栏自动记账状态
+  const [autoStatus, setAutoStatus] = useState<NotificationListenerStatus>({
+    supported: false,
+    granted: false,
+    enabled: false,
+    pendingCount: 0,
+  });
+
+  const refreshAutoStatus = async () => {
+    const st = await getNativeAutoStatus();
+    setAutoStatus(st);
+  };
+
+  useEffect(() => {
+    void refreshAutoStatus();
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshAutoStatus();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, []);
 
   // 设置页分段导航（极简清爽分组，减少长页面滚动）
   const [activeSection, setActiveSection] = useState<'ai' | 'rules' | 'data' | 'about'>('ai');
@@ -366,8 +399,9 @@ export const ManageView: React.FC<ManageViewProps> = ({
         })}
       </div>
 
-      {/* 0. 视觉 AI 识别设置（拼多多先用后付截图补全专用） */}
+      {/* 0. 视觉 AI 识别设置 + 安卓通知栏自动记账与系统分享直导 */}
       {activeSection === 'ai' && (
+      <>
       <div className="bg-white dark:bg-[#131620] rounded-[24px] p-4 border border-slate-200/70 dark:border-white/[0.07] space-y-3">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5">
@@ -650,6 +684,113 @@ export const ManageView: React.FC<ManageViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* 0.5 懒人自动化：安卓通知栏纯本地自动记账 + 系统分享直导 */}
+      <div className="bg-white dark:bg-[#131620] rounded-[24px] p-4 border border-slate-200/70 dark:border-white/[0.07] space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
+            <BellRing className="w-4 h-4 text-emerald-500" />
+            <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+              自动记账与分享直导
+            </h3>
+          </div>
+          {autoStatus.supported ? (
+            <span
+              className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${
+                autoStatus.granted && autoStatus.enabled
+                  ? 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'
+                  : 'bg-slate-100 dark:bg-white/[0.08] text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              {autoStatus.granted && autoStatus.enabled
+                ? '监听运行中'
+                : autoStatus.granted
+                ? '已授权·未开启'
+                : '未授权通知'}
+            </span>
+          ) : (
+            <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-indigo-500/12 text-indigo-600 dark:text-indigo-400">
+              安卓 APK 专属监听
+            </span>
+          )}
+        </div>
+
+        <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+          <strong>100% 纯本地解析不上传云端</strong>：在安卓手机授权通知使用权后，收到微信/支付宝/银行卡支付或动账短信通知时自动提取金额、商户、分类及银行卡最新余额；同时已注册系统 <strong>「分享到轻账」</strong>，微信/邮箱里的 PDF/CSV/Excel 账单或付款截图可直接分享打开。
+        </p>
+
+        {autoStatus.supported ? (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-3 rounded-2xl bg-slate-50 dark:bg-white/[0.04] border border-slate-200/60 dark:border-white/[0.06] px-3 py-2.5">
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                  开启通知栏自动记账
+                </div>
+                <div className="text-[10px] text-slate-400 mt-0.5">
+                  自动忽略验证码与广告，仅捕获微信/支付宝/银行动账通知
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={autoStatus.enabled}
+                onClick={() => {
+                  const next = !autoStatus.enabled;
+                  void setNativeAutoCaptureEnabled(next).then((res) => {
+                    setAutoStatus((prev) => ({ ...prev, ...res }));
+                    if (next && !res.granted) {
+                      onNotify('已开启开关，请点击下方按钮授予系统「通知使用权」');
+                    } else {
+                      onNotify(next ? '已开启通知栏纯本地自动记账' : '已暂停通知栏自动记账');
+                    }
+                  });
+                }}
+                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                  autoStatus.enabled ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-slate-700'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${
+                    autoStatus.enabled ? 'translate-x-6' : 'translate-x-1'
+                  }`}
+                />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  void openNativeNotificationSettings().catch((err) =>
+                    onNotify(err instanceof Error ? err.message : '无法打开系统设置')
+                  );
+                }}
+                className="h-9 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-950 text-[11px] font-semibold cursor-pointer"
+              >
+                {autoStatus.granted ? '管理通知使用权' : '去授权通知使用权'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void (async () => {
+                    await onSyncPendingAutoNotifications?.();
+                    await refreshAutoStatus();
+                  })();
+                }}
+                className="h-9 rounded-xl bg-slate-100 dark:bg-white/[0.08] text-slate-700 dark:text-slate-200 text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>同步待入账 ({autoStatus.pendingCount})</span>
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="rounded-2xl bg-slate-50 dark:bg-white/[0.04] border border-slate-200/60 dark:border-white/[0.06] px-3 py-2.5 text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+            当前为网页/iPhone 端：安卓手机安装 APK 后可一键开启「通知栏静默自动记账」与「分享 PDF/截图到轻账」；iPhone 用户可使用记一笔右上角 <strong>「识图填单」</strong> 截屏秒记。
+          </div>
+        )}
+      </div>
+      </>
       )}
 
       {/* 1. 自动分类规则引擎 */}

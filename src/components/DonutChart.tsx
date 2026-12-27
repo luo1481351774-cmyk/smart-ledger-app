@@ -14,6 +14,7 @@ interface DonutChartProps {
   total: number;
   centerLabel: string;
   selectedId: string | null;
+  privacyHidden?: boolean;
   onSelect: (id: string | null) => void;
 }
 
@@ -22,6 +23,7 @@ export const DonutChart: React.FC<DonutChartProps> = ({
   total,
   centerLabel,
   selectedId,
+  privacyHidden = false,
   onSelect,
 }) => {
   const size = 188;
@@ -85,7 +87,9 @@ export const DonutChart: React.FC<DonutChartProps> = ({
           {selectedSlice ? `${selectedSlice.label} · ${selectedSlice.percent.toFixed(1)}%` : centerLabel}
         </span>
         <span className="text-lg font-bold tracking-tight tabular-nums text-slate-900 dark:text-white mt-0.5">
-          ¥{formatCompactNumber(selectedSlice ? selectedSlice.value : total)}
+          {privacyHidden
+            ? '¥••••'
+            : `¥${formatCompactNumber(selectedSlice ? selectedSlice.value : total)}`}
         </span>
       </button>
     </div>

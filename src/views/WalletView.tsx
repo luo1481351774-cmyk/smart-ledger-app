@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
   ArrowLeftRight,
+  ArrowUp,
   Check,
   ExternalLink,
   Eye,
@@ -34,6 +36,8 @@ interface WalletViewProps {
   accounts: WalletAccount[];
   transactions: Transaction[];
   selectedMonth: string;
+  selectedAccountId: string;
+  onSelectAccountId: (id: string) => void;
   privacyHidden: boolean;
   onTogglePrivacy: () => void;
   onAddAccount: (
@@ -44,6 +48,7 @@ interface WalletViewProps {
     patch: Partial<Omit<WalletAccount, 'id' | 'createdAt'>>
   ) => void;
   onDeleteAccount: (id: string) => void;
+  onReorderAccount: (id: string, direction: 'up' | 'down') => void;
   onCalibrateBalance: (id: string, newBalance: number) => void;
   onTransfer: (
     fromId: string,
@@ -237,11 +242,14 @@ export const WalletView: React.FC<WalletViewProps> = ({
   accounts,
   transactions,
   selectedMonth,
+  selectedAccountId,
+  onSelectAccountId,
   privacyHidden,
   onTogglePrivacy,
   onAddAccount,
   onUpdateAccount,
   onDeleteAccount,
+  onReorderAccount,
   onCalibrateBalance,
   onTransfer,
   onQuickAddForAccount,
@@ -253,9 +261,6 @@ export const WalletView: React.FC<WalletViewProps> = ({
     [accounts, transactions, selectedMonth]
   );
 
-  const [selectedAccountId, setSelectedAccountId] = useState<string>(
-    () => accounts[0]?.id || ''
-  );
   const deckRef = useRef<HTMLDivElement>(null);
   const [deckWidth, setDeckWidth] = useState<number>(358);
   const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
@@ -313,7 +318,7 @@ export const WalletView: React.FC<WalletViewProps> = ({
   const handleSelectCard = (id: string) => {
     if (id === activeAccount?.id) return;
     triggerHaptic('light');
-    setSelectedAccountId(id);
+    onSelectAccountId(id);
   };
 
   const cycleCard = (dir: 1 | -1) => {
@@ -488,7 +493,7 @@ export const WalletView: React.FC<WalletViewProps> = ({
       baseBalance: safeBal,
       includeInTotal: cardIncludeInTotal,
     });
-    setSelectedAccountId(created.id);
+    onSelectAccountId(created.id);
     triggerHaptic('success');
     setShowCardModal(false);
     onNotify(`已添加账户「${cleanedName}」`);
@@ -507,7 +512,7 @@ export const WalletView: React.FC<WalletViewProps> = ({
     const targetName = accountMap.get(editingAccountId)?.name || '账户';
     onDeleteAccount(editingAccountId);
     const remaining = accounts.find((a) => a.id !== editingAccountId);
-    if (remaining) setSelectedAccountId(remaining.id);
+    if (remaining) onSelectAccountId(remaining.id);
     setShowCardModal(false);
     onNotify(`已删除「${targetName}」`);
   };
@@ -1363,6 +1368,51 @@ export const WalletView: React.FC<WalletViewProps> = ({
                   })}
                 </div>
               </div>
+
+              {/* 调整卡叠顺序（仅编辑已有卡且多于 1 张卡时显示） */}
+              {editingAccountId && snapshot.summaries.length > 1 && (() => {
+                const curIdx = snapshot.summaries.findIndex(
+                  (s) => s.account.id === editingAccountId
+                );
+                return (
+                  <div className="flex items-center justify-between gap-2 rounded-2xl bg-slate-50 dark:bg-white/[0.04] border border-slate-200/70 dark:border-white/[0.06] px-3.5 py-2.5">
+                    <div>
+                      <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                        卡叠排列顺序（第 {curIdx + 1} / {snapshot.summaries.length} 位）
+                      </div>
+                      <div className="text-[10px] text-slate-400">
+                        自由调整卡片在钱包里的先后顺序
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={curIdx <= 0}
+                        onClick={() => {
+                          onReorderAccount(editingAccountId, 'up');
+                          triggerHaptic('light');
+                        }}
+                        className="h-8 px-2.5 rounded-xl bg-white dark:bg-[#131620] border border-slate-200/80 dark:border-white/[0.08] text-slate-700 dark:text-slate-200 text-[11px] font-semibold inline-flex items-center gap-1 disabled:opacity-40 cursor-pointer"
+                      >
+                        <ArrowUp className="w-3 h-3" />
+                        <span>上移</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={curIdx < 0 || curIdx >= snapshot.summaries.length - 1}
+                        onClick={() => {
+                          onReorderAccount(editingAccountId, 'down');
+                          triggerHaptic('light');
+                        }}
+                        className="h-8 px-2.5 rounded-xl bg-white dark:bg-[#131620] border border-slate-200/80 dark:border-white/[0.08] text-slate-700 dark:text-slate-200 text-[11px] font-semibold inline-flex items-center gap-1 disabled:opacity-40 cursor-pointer"
+                      >
+                        <ArrowDown className="w-3 h-3" />
+                        <span>下移</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* 是否计入总资产开关 */}
               <label className="flex items-center justify-between gap-2 rounded-2xl bg-slate-50 dark:bg-white/[0.04] border border-slate-200/70 dark:border-white/[0.06] px-3.5 py-2.5 cursor-pointer">

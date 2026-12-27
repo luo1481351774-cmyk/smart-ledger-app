@@ -29,7 +29,7 @@ import {
   TransactionType,
 } from '../types/ledger';
 import { parseBillFile, parseBillText } from '../utils/billParser';
-import { PdfPasswordRequiredError } from '../utils/pdfBillParser';
+import { PdfPasswordRequiredError } from '../utils/pdfErrors';
 import {
   extractSuggestedKeyword,
   getMatchReasonLabel,
@@ -63,6 +63,8 @@ interface ImportViewProps {
   onOpenSettings: () => void;
   onRefreshVisionUsage: () => void;
   onAiStateChange?: (state: { running: boolean; progressText: string }) => void;
+  incomingFile?: File | null;
+  onConsumedIncomingFile?: () => void;
   onNotify: (msg: string) => void;
 }
 
@@ -79,6 +81,8 @@ export const ImportView: React.FC<ImportViewProps> = ({
   onOpenSettings,
   onRefreshVisionUsage,
   onAiStateChange,
+  incomingFile,
+  onConsumedIncomingFile,
   onNotify,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -270,6 +274,16 @@ export const ImportView: React.FC<ImportViewProps> = ({
     if (!files || files.length === 0) return;
     await parseSelectedFile(files[0]);
   };
+
+  // 接收来自系统「分享到轻账」直导的 CSV / Excel / PDF 账单文件
+  useEffect(() => {
+    if (!incomingFile) return;
+    const f = incomingFile;
+    onConsumedIncomingFile?.();
+    onNotify(`收到分享文件「${f.name}」，正在本地解析...`);
+    void parseSelectedFile(f);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [incomingFile]);
 
   const handleSubmitPdfPassword = (e: React.FormEvent) => {
     e.preventDefault();

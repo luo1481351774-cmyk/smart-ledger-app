@@ -5,6 +5,8 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Eye,
+  EyeOff,
   Pencil,
   TrendingUp,
 } from 'lucide-react';
@@ -18,6 +20,7 @@ import {
   formatMonthLabel,
   shiftMonth,
 } from '../utils/format';
+import { computeFoodSummary } from '../utils/foodSummary';
 import { computePeriodStats, StatsScope } from '../utils/statsEngine';
 
 interface StatsViewProps {
@@ -27,6 +30,8 @@ interface StatsViewProps {
   onChangeMonth: (month: string) => void;
   monthlyBudget: number;
   onChangeBudget: (amount: number) => void;
+  privacyHidden?: boolean;
+  onTogglePrivacy?: () => void;
   onJumpToCategory: (catId: string) => void;
   onSelectTransaction: (tx: Transaction) => void;
 }
@@ -38,6 +43,8 @@ export const StatsView: React.FC<StatsViewProps> = ({
   onChangeMonth,
   monthlyBudget,
   onChangeBudget,
+  privacyHidden = false,
+  onTogglePrivacy,
   onJumpToCategory,
   onSelectTransaction,
 }) => {
@@ -47,6 +54,8 @@ export const StatsView: React.FC<StatsViewProps> = ({
   );
   const [type, setType] = useState<TransactionType>('expense');
   const [selectedCatId, setSelectedCatId] = useState<string | null>(null);
+  const [selectedFoodId, setSelectedFoodId] = useState<string | null>(null);
+  const [showAllFoods, setShowAllFoods] = useState(false);
   const [editingBudget, setEditingBudget] = useState(false);
   const [budgetDraft, setBudgetDraft] = useState(String(monthlyBudget));
 
@@ -109,6 +118,23 @@ export const StatsView: React.FC<StatsViewProps> = ({
     }));
   }, [deferredScope, stats.periodPoints]);
 
+  const foodSummary = useMemo(
+    () =>
+      deferredType === 'expense'
+        ? computeFoodSummary(transactions, {
+            scope: deferredScope,
+            selectedMonth,
+            selectedYear,
+          })
+        : null,
+    [transactions, deferredType, deferredScope, selectedMonth, selectedYear]
+  );
+
+  const activeFoodBucket = useMemo(
+    () => foodSummary?.varieties.find((v) => v.id === selectedFoodId) || null,
+    [foodSummary, selectedFoodId]
+  );
+
   const selectedRankingItem = stats.categoryRanking.find(
     (c) => c.categoryId === selectedCatId
   );
@@ -147,27 +173,40 @@ export const StatsView: React.FC<StatsViewProps> = ({
           ))}
         </div>
 
-        <div className="inline-flex bg-white dark:bg-[#131620] p-1 rounded-2xl border border-slate-200/70 dark:border-white/[0.07]">
-          {(
-            [
-              ['month', '按月'],
-              ['year', '按年'],
-              ['all', '全部'],
-            ] as [StatsScope, string][]
-          ).map(([s, label]) => (
+        <div className="flex items-center gap-1.5">
+          <div className="inline-flex bg-white dark:bg-[#131620] p-1 rounded-2xl border border-slate-200/70 dark:border-white/[0.07]">
+            {(
+              [
+                ['month', '按月'],
+                ['year', '按年'],
+                ['all', '全部'],
+              ] as [StatsScope, string][]
+            ).map(([s, label]) => (
+              <button
+                key={s}
+                type="button"
+                onClick={() => setScope(s)}
+                className={`px-2.5 py-1 text-xs font-medium rounded-xl transition-all cursor-pointer ${
+                  scope === s
+                    ? 'bg-slate-100 dark:bg-white/[0.12] text-slate-900 dark:text-white font-semibold'
+                    : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {onTogglePrivacy && (
             <button
-              key={s}
               type="button"
-              onClick={() => setScope(s)}
-              className={`px-2.5 py-1 text-xs font-medium rounded-xl transition-all cursor-pointer ${
-                scope === s
-                  ? 'bg-slate-100 dark:bg-white/[0.12] text-slate-900 dark:text-white font-semibold'
-                  : 'text-slate-500 dark:text-slate-400'
-              }`}
+              onClick={onTogglePrivacy}
+              className="w-8 h-8 rounded-2xl bg-white dark:bg-[#131620] border border-slate-200/70 dark:border-white/[0.07] text-slate-500 dark:text-slate-300 flex items-center justify-center shrink-0 cursor-pointer"
+              aria-label={privacyHidden ? '显示金额' : '隐藏金额'}
+              title={privacyHidden ? '显示金额' : '隐藏金额'}
             >
-              {label}
+              {privacyHidden ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
             </button>
-          ))}
+          )}
         </div>
       </div>
 
@@ -251,7 +290,7 @@ export const StatsView: React.FC<StatsViewProps> = ({
                 {type === 'expense' ? '总支出' : '总收入'}
               </div>
               <div className="text-2xl font-bold tabular-nums tracking-tight mt-0.5">
-                ¥{formatCompactNumber(stats.totalAmount)}
+                {privacyHidden ? '¥••••' : `¥${formatCompactNumber(stats.totalAmount)}`}
               </div>
             </div>
             <div className="text-right">
@@ -263,8 +302,9 @@ export const StatsView: React.FC<StatsViewProps> = ({
                   stats.netBalance >= 0 ? 'text-emerald-400' : 'text-rose-400'
                 }`}
               >
-                {stats.netBalance >= 0 ? '+' : '-'}¥
-                {formatCompactNumber(Math.abs(stats.netBalance))}
+                {privacyHidden
+                  ? '¥••••'
+                  : `${stats.netBalance >= 0 ? '+' : '-'}¥${formatCompactNumber(Math.abs(stats.netBalance))}`}
               </div>
             </div>
           </div>
@@ -275,7 +315,7 @@ export const StatsView: React.FC<StatsViewProps> = ({
                 {type === 'expense' ? '同期收入' : '同期支出'}
               </div>
               <div className="text-xs font-semibold tabular-nums mt-0.5 text-slate-100">
-                ¥{formatCompactNumber(stats.counterpartAmount)}
+                {privacyHidden ? '¥••••' : `¥${formatCompactNumber(stats.counterpartAmount)}`}
               </div>
             </div>
             <div>
@@ -284,7 +324,7 @@ export const StatsView: React.FC<StatsViewProps> = ({
                 {stats.activeMonthsCount > 0 ? `(${stats.activeMonthsCount}月)` : ''}
               </div>
               <div className="text-xs font-semibold tabular-nums mt-0.5 text-slate-100">
-                ¥{formatCompactNumber(stats.monthlyAverage)}
+                {privacyHidden ? '¥••••' : `¥${formatCompactNumber(stats.monthlyAverage)}`}
               </div>
             </div>
             <div>
@@ -293,7 +333,7 @@ export const StatsView: React.FC<StatsViewProps> = ({
               </div>
               <div className="text-xs font-semibold tabular-nums mt-0.5 text-amber-300 truncate">
                 {stats.peakPeriod
-                  ? `${stats.peakPeriod.label} ¥${formatCompactNumber(stats.peakPeriod.amount)}`
+                  ? `${stats.peakPeriod.label} ${privacyHidden ? '¥••' : `¥${formatCompactNumber(stats.peakPeriod.amount)}`}`
                   : '暂无'}
               </div>
             </div>
@@ -337,7 +377,7 @@ export const StatsView: React.FC<StatsViewProps> = ({
                 }}
                 className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
               >
-                <span>预算 ¥{monthlyBudget.toLocaleString('zh-CN')}</span>
+                <span>预算 {privacyHidden ? '¥••••' : `¥${monthlyBudget.toLocaleString('zh-CN')}`}</span>
                 <Pencil className="w-3 h-3" />
               </button>
             )}
@@ -364,7 +404,11 @@ export const StatsView: React.FC<StatsViewProps> = ({
                   : 'text-slate-500 dark:text-slate-400'
               }
             >
-              {isOverBudget
+              {privacyHidden
+                ? isOverBudget
+                  ? '已超支 ¥••••'
+                  : '剩余 ¥••••'
+                : isOverBudget
                 ? `已超支 ¥${formatCompactNumber(stats.totalAmount - monthlyBudget)}`
                 : `剩余 ¥${formatCompactNumber(Math.max(0, monthlyBudget - stats.totalAmount))}`}
             </span>
@@ -458,6 +502,7 @@ export const StatsView: React.FC<StatsViewProps> = ({
                     : '总收入'
                 }
                 selectedId={selectedCatId}
+                privacyHidden={privacyHidden}
                 onSelect={setSelectedCatId}
               />
             </div>
@@ -483,7 +528,7 @@ export const StatsView: React.FC<StatsViewProps> = ({
                         <span className="truncate">{src.label}</span>
                       </div>
                       <div className="text-xs font-bold tabular-nums text-slate-800 dark:text-slate-100 mt-0.5">
-                        ¥{formatCompactNumber(src.val)}
+                        {privacyHidden ? '¥••••' : `¥${formatCompactNumber(src.val)}`}
                       </div>
                     </div>
                     {src.val > 0 && (
@@ -529,7 +574,7 @@ export const StatsView: React.FC<StatsViewProps> = ({
                             </span>
                           </div>
                           <span className="font-bold tabular-nums text-slate-900 dark:text-white">
-                            ¥{formatCompactNumber(item.amount)}
+                            {privacyHidden ? '¥••••' : `¥${formatCompactNumber(item.amount)}`}
                           </span>
                         </div>
                         <div className="h-1.5 rounded-full bg-slate-100 dark:bg-white/[0.06] overflow-hidden">
@@ -566,7 +611,7 @@ export const StatsView: React.FC<StatsViewProps> = ({
                               </div>
                             </div>
                             <span className="font-semibold tabular-nums text-slate-900 dark:text-white ml-2">
-                              ¥{formatCompactNumber(tx.amount)}
+                              {privacyHidden ? '¥••••' : `¥${formatCompactNumber(tx.amount)}`}
                             </span>
                           </button>
                         ))}
@@ -587,6 +632,106 @@ export const StatsView: React.FC<StatsViewProps> = ({
           </>
         )}
       </div>
+
+      {/* 饮食足迹：吃了哪些食物种类及次数总结 */}
+      {type === 'expense' && foodSummary && foodSummary.totalMeals > 0 && (
+        <div className="bg-white dark:bg-[#131620] rounded-[24px] p-4 border border-slate-200/70 dark:border-white/[0.07] space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                饮食足迹 · 吃了什么
+              </h3>
+              <p className="text-[11px] text-slate-400 mt-0.5 tabular-nums">
+                共 {foodSummary.totalMeals} 顿/笔 · 合计{' '}
+                {privacyHidden ? '¥••••' : `¥${formatCompactNumber(foodSummary.totalAmount)}`}
+                {foodSummary.favorite && foodSummary.favorite.id !== 'other_food'
+                  ? ` · 最常吃 ${foodSummary.favorite.emoji}${foodSummary.favorite.label} (${foodSummary.favorite.count}次)`
+                  : ''}
+              </p>
+            </div>
+            {foodSummary.varieties.length > 6 && (
+              <button
+                type="button"
+                onClick={() => setShowAllFoods((v) => !v)}
+                className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 shrink-0 cursor-pointer"
+              >
+                {showAllFoods ? '收起' : `全部 (${foodSummary.varieties.length})`}
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            {(showAllFoods ? foodSummary.varieties : foodSummary.varieties.slice(0, 6)).map(
+              (item) => {
+                const isSelected = selectedFoodId === item.id;
+                const maxCount = foodSummary.varieties[0]?.count || 1;
+                const widthPct = Math.max(12, Math.round((item.count / maxCount) * 100));
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setSelectedFoodId(isSelected ? null : item.id)}
+                    className={`rounded-2xl p-2.5 text-left transition-all border cursor-pointer ${
+                      isSelected
+                        ? 'bg-orange-500/10 dark:bg-orange-500/15 border-orange-500/35'
+                        : 'bg-slate-50/90 dark:bg-white/[0.03] border-slate-200/50 dark:border-white/[0.05] hover:border-slate-300 dark:hover:border-white/[0.12]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
+                        {item.emoji} {item.label}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded-full bg-orange-500/15 text-orange-700 dark:text-orange-300 text-[10px] font-bold tabular-nums shrink-0">
+                        {item.count} 次
+                      </span>
+                    </div>
+                    <div className="mt-1.5 flex items-center justify-between gap-2 text-[10px] text-slate-400 tabular-nums">
+                      <div className="flex-1 h-1.5 rounded-full bg-slate-200/70 dark:bg-white/[0.07] overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-orange-500 transition-all duration-300"
+                          style={{ width: `${widthPct}%` }}
+                        />
+                      </div>
+                      <span className="shrink-0 font-medium">
+                        {privacyHidden ? '¥••' : `¥${formatCompactNumber(item.totalAmount)}`}
+                      </span>
+                    </div>
+                  </button>
+                );
+              }
+            )}
+          </div>
+
+          {/* 展开某类食物的明细记录 */}
+          {activeFoodBucket && (
+            <div className="pt-2.5 border-t border-slate-100 dark:border-white/[0.06] space-y-1">
+              <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 px-1">
+                {activeFoodBucket.emoji} {activeFoodBucket.label} · 共吃了 {activeFoodBucket.count} 次（最近 {activeFoodBucket.items.length} 笔）
+              </div>
+              {activeFoodBucket.items.map((tx) => (
+                <button
+                  key={tx.id}
+                  type="button"
+                  onClick={() => onSelectTransaction(tx)}
+                  className="w-full flex items-center justify-between text-xs py-1.5 px-2 rounded-xl hover:bg-slate-50 dark:hover:bg-white/[0.04] cursor-pointer"
+                >
+                  <div className="min-w-0 text-left">
+                    <div className="font-medium text-slate-700 dark:text-slate-200 truncate">
+                      {tx.title}
+                    </div>
+                    <div className="text-[10px] text-slate-400 tabular-nums">
+                      {tx.date} {tx.time}
+                    </div>
+                  </div>
+                  <span className="font-semibold tabular-nums text-slate-900 dark:text-white ml-2 shrink-0">
+                    {privacyHidden ? '¥••••' : `¥${formatCompactNumber(tx.amount)}`}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* 按月：每日消费趋势图 */}
       {scope === 'month' && dailyPoints.length > 0 && (

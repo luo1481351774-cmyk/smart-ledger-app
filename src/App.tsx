@@ -7,23 +7,32 @@ import {
   hasAcceptedLegalDisclaimer,
   markLegalDisclaimerAccepted,
 } from './components/LegalDisclaimerModal';
-import { QuickAddSheet } from './components/QuickAddSheet';
-import { TransactionDetailSheet } from './components/TransactionDetailSheet';
 import { UpdateNoticeModal } from './components/UpdateNoticeModal';
 import { useLedgerStore } from './hooks/useLedgerStore';
 import { BillSource, TabKey, Transaction, WalletAccount } from './types/ledger';
+import { buildLocalLearningIndex, categorizeTransaction } from './utils/categorizer';
 import { getCurrentMonthString } from './utils/format';
+import {
+  NativeSharedPayload,
+  consumeNativePendingNotifications,
+  consumeNativePendingShares,
+  sharedPayloadToFile,
+  subscribeNativeAutoEvents,
+} from './utils/nativeAutoBridge';
 import {
   registerAndroidBackButton,
   syncNativeStatusBar,
   triggerHaptic,
 } from './utils/nativeBridge';
 import { isPendingReviewBill, isUnclearBill } from './utils/orderMatcher';
-import { classifyBillsWithAI } from './utils/visionOrderExtractor';
+import {
+  RawPaymentNotification,
+  parsePaymentNotification,
+} from './utils/paymentNotificationParser';
 import { getAccountDefaultSource } from './utils/walletEngine';
 import { LedgerView } from './views/LedgerView';
 
-// 非首屏视图按需分包懒加载，显著压缩首屏 JS 体积与冷启动耗时
+// 非首屏视图与高频弹窗按需分包懒加载，显著压缩首屏 JS 体积与手机冷启动耗时
 const StatsView = lazy(() =>
   import('./views/StatsView').then((m) => ({ default: m.StatsView }))
 );
@@ -35,6 +44,14 @@ const ImportView = lazy(() =>
 );
 const ManageView = lazy(() =>
   import('./views/ManageView').then((m) => ({ default: m.ManageView }))
+);
+const QuickAddSheet = lazy(() =>
+  import('./components/QuickAddSheet').then((m) => ({ default: m.QuickAddSheet }))
+);
+const TransactionDetailSheet = lazy(() =>
+  import('./components/TransactionDetailSheet').then((m) => ({
+    default: m.TransactionDetailSheet,
+  }))
 );
 const OrderEnrichSheet = lazy(() =>
   import('./components/OrderEnrichSheet').then((m) => ({ default: m.OrderEnrichSheet }))
@@ -50,6 +67,9 @@ function ViewLoadingFallback() {
 
 export function App() {
   const store = useLedgerStore();
+  // 通过 ref 持有最新 store，确保原生事件订阅与异步回调保持稳定引用，避免每次渲染反复解绑/重绑
+  const storeRef = useRef(store);
+  storeRef.current = store;
   const [activeTab, setActiveTab] = useState<TabKey>('ledger');
   const [selectedMonth, setSelectedMonth] = useState<string>(() => getCurrentMonthString());
   const [categoryFilter, setCategoryFilter] = useState<string | null>(null);
@@ -59,6 +79,9 @@ export function App() {
     accountId: string;
     bankName?: string;
   } | null>(null);
+  const [incomingImportFile, setIncomingImportFile] = useState<File | null>(null);
+  const [incomingQuickScreenshot, setIncomingQuickScreenshot] = useState<File | null>(null);
+  const processedNotifIdsRef = useRef<Set<string>>(new Set());
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
   const [enrichOpen, setEnrichOpen] = useState(false);
   const [enrichMounted, setEnrichMounted] = useState(false);
@@ -103,7 +126,8 @@ export function App() {
 
   const handleAIClassifyBills = useCallback(
     async (targets: Transaction[]) => {
-      if (!store.visionConfig.apiKey.trim()) {
+      const currentStore = storeRef.current;
+      if (!currentStore.visionConfig.apiKey.trim()) {
         showToast('请先在「设置」填写 AI API Key（智谱 glm-4v-flash 免费）');
         setActiveTab('manage');
         return;
@@ -118,19 +142,20 @@ export function App() {
       setAiClassifyProgress(`AI 正在后台识别 ${validTargets.length} 笔账单...`);
       let totalApplied = 0;
       try {
+        const { classifyBillsWithAI } = await import('./utils/visionOrderExtractor');
         await classifyBillsWithAI(
           validTargets,
-          store.categories,
-          store.visionConfig,
+          storeRef.current.categories,
+          storeRef.current.visionConfig,
           (msg) => setAiClassifyProgress(msg),
           (batchResults) => {
             // 每完成一批立即落盘写入账单库，切后台或中途退出也不会丢失已识别成果
-            const applied = store.applyAIClassifications(batchResults);
+            const applied = storeRef.current.applyAIClassifications(batchResults);
             totalApplied += applied;
-            store.refreshVisionUsage();
+            storeRef.current.refreshVisionUsage();
           }
         );
-        store.refreshVisionUsage();
+        storeRef.current.refreshVisionUsage();
         if (totalApplied > 0) {
           triggerHaptic('success');
           showToast(`AI 深度学习已完成：成功归类 ${totalApplied} 笔待确认账单！`);
@@ -148,7 +173,7 @@ export function App() {
         setAiClassifyProgress('');
       }
     },
-    [store, showToast]
+    [showToast]
   );
 
   useEffect(() => {
@@ -185,14 +210,177 @@ export function App() {
     return () => mq.removeEventListener('change', handler);
   }, [store.themeMode]);
 
-  const handleToggleTheme = () => {
-    store.setThemeMode(isDarkActive ? 'light' : 'dark');
-  };
+  const handleToggleTheme = useCallback(() => {
+    storeRef.current.setThemeMode(isDarkActive ? 'light' : 'dark');
+  }, [isDarkActive]);
+
+  const handleGoImport = useCallback(() => setActiveTab('import'), []);
+  const handleOpenQuickAdd = useCallback(() => {
+    setQuickAddPreset(null);
+    setQuickAddOpen(true);
+  }, []);
 
   // 同步安卓 / iOS 原生状态栏深浅色风格
   useEffect(() => {
     void syncNativeStatusBar(isDarkActive);
   }, [isDarkActive]);
+
+  // 处理来自安卓通知栏的纯本地支付动账记录（自动归类 + 同步银行卡余额）
+  const ingestPaymentNotifications = useCallback(
+    (rawItems: RawPaymentNotification[], silentWhenEmpty = true) => {
+      if (!rawItems || rawItems.length === 0) {
+        if (!silentWhenEmpty) showToast('当前没有待入账的支付通知');
+        return;
+      }
+      const currentStore = storeRef.current;
+      const existingExtIds = new Set(
+        currentStore.transactions.map((t) => t.externalId).filter(Boolean) as string[]
+      );
+      const learningIndex =
+        currentStore.transactions.length > 0
+          ? buildLocalLearningIndex(currentStore.transactions)
+          : undefined;
+      const catNameMap = new Map(currentStore.categories.map((c) => [c.id, c.name]));
+
+      let addedCount = 0;
+      let lastTitle = '';
+      let lastAmount = 0;
+      let lastCatName = '';
+      let lastType: 'expense' | 'income' = 'expense';
+
+      for (const raw of rawItems) {
+        if (!raw?.id || processedNotifIdsRef.current.has(raw.id)) continue;
+        if (existingExtIds.has(raw.id)) continue;
+
+        const parsed = parsePaymentNotification(raw);
+        if (!parsed) continue;
+
+        processedNotifIdsRef.current.add(raw.id);
+        existingExtIds.add(raw.id);
+
+        const catRes = categorizeTransaction(
+          {
+            type: parsed.type,
+            amount: parsed.amount,
+            merchant: parsed.merchant,
+            product: parsed.product,
+            transferRedPacketMax: currentStore.transferRedPacketLimit,
+          },
+          currentStore.customRules,
+          currentStore.categories,
+          learningIndex
+        );
+
+        currentStore.addTransaction({
+          type: parsed.type,
+          amount: parsed.amount,
+          categoryId: catRes.categoryId,
+          title: parsed.title,
+          merchant: parsed.merchant,
+          product: parsed.product,
+          note: `通知自动记账 · ${parsed.product || parsed.title}`,
+          date: parsed.date,
+          time: parsed.time,
+          timestamp: parsed.timestamp,
+          source: parsed.source,
+          bankName: parsed.bankName,
+          externalId: parsed.externalId,
+          matchReason: catRes.matchReason,
+          matchedKeyword: catRes.matchedKeyword,
+        });
+
+        if (parsed.latestBankBalance) {
+          currentStore.syncBankBalanceToWallet(parsed.latestBankBalance);
+        }
+
+        addedCount++;
+        lastTitle = parsed.title;
+        lastAmount = parsed.amount;
+        lastType = parsed.type;
+        lastCatName = catNameMap.get(catRes.categoryId) || '其他';
+      }
+
+      if (addedCount === 1) {
+        triggerHaptic('success');
+        showToast(
+          `自动记账：${lastTitle} ${lastType === 'income' ? '+' : '-'}¥${lastAmount.toFixed(2)} [${lastCatName}]`
+        );
+      } else if (addedCount > 1) {
+        triggerHaptic('success');
+        showToast(`已从支付通知自动记入 ${addedCount} 笔账单`);
+      } else if (!silentWhenEmpty) {
+        showToast('待处理通知已全部入账或无可记账动账');
+      }
+    },
+    [showToast]
+  );
+
+  // 处理来自安卓系统「分享到轻账」的文件或付款截图
+  const handleSharedPayload = useCallback(
+    (payload: NativeSharedPayload) => {
+      try {
+        const file = sharedPayloadToFile(payload);
+        if (payload.isImage) {
+          setQuickAddPreset(null);
+          setIncomingQuickScreenshot(file);
+          setQuickAddOpen(true);
+          showToast('已接收分享截图，正在自动识图填单...');
+        } else {
+          setImportMounted(true);
+          setActiveTab('import');
+          setIncomingImportFile(file);
+        }
+      } catch {
+        showToast('读取分享文件失败，请重新分享或手动导入');
+      }
+    },
+    [showToast]
+  );
+
+  const syncPendingAutoEvents = useCallback(
+    async (silentWhenEmpty = true) => {
+      const [notifs, shares] = await Promise.all([
+        consumeNativePendingNotifications(),
+        consumeNativePendingShares(),
+      ]);
+      if (notifs.length > 0 || !silentWhenEmpty) {
+        ingestPaymentNotifications(notifs, silentWhenEmpty);
+      }
+      if (shares.length > 0) {
+        handleSharedPayload(shares[shares.length - 1]);
+      }
+    },
+    [ingestPaymentNotifications, handleSharedPayload]
+  );
+
+  // 冷启动、前后台切换与实时事件订阅：仅在挂载时绑定一次，并通过 disposed 标记杜绝异步竞态泄漏
+  useEffect(() => {
+    let disposed = false;
+    let cleanup: (() => void) | null = null;
+    void syncPendingAutoEvents(true);
+    void subscribeNativeAutoEvents({
+      onNotification: (item) => ingestPaymentNotifications([item], true),
+      onSharedFile: (payload) => handleSharedPayload(payload),
+    }).then((fn) => {
+      if (disposed) {
+        fn();
+      } else {
+        cleanup = fn;
+      }
+    });
+
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void syncPendingAutoEvents(true);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      disposed = true;
+      document.removeEventListener('visibilitychange', onVisible);
+      cleanup?.();
+    };
+  }, [syncPendingAutoEvents, ingestPaymentNotifications, handleSharedPayload]);
 
   // 安卓物理返回键处理：优先关闭弹窗 -> 返回账单首页 -> 2秒内双按退出
   useEffect(() => {
@@ -337,9 +525,11 @@ export function App() {
                 onChangeCategoryFilter={setCategoryFilter}
                 isDark={isDarkActive}
                 onToggleTheme={handleToggleTheme}
+                privacyHidden={store.walletPrivacyHidden}
+                onTogglePrivacy={store.toggleWalletPrivacy}
                 onSelectTransaction={setEditingTx}
-                onGoImport={() => setActiveTab('import')}
-                onOpenQuickAdd={() => setQuickAddOpen(true)}
+                onGoImport={handleGoImport}
+                onOpenQuickAdd={handleOpenQuickAdd}
                 onOpenOrderEnrich={openOrderEnrich}
                 onAIClassifyPending={handleAIClassifyBills}
                 aiClassifying={aiClassifying}
@@ -357,6 +547,8 @@ export function App() {
                   store.setMonthlyBudget(val);
                   showToast(`已更新月度预算为 ¥${val.toLocaleString('zh-CN')}`);
                 }}
+                privacyHidden={store.walletPrivacyHidden}
+                onTogglePrivacy={store.toggleWalletPrivacy}
                 onJumpToCategory={(catId) => {
                   setCategoryFilter(catId);
                   setActiveTab('ledger');
@@ -370,11 +562,14 @@ export function App() {
                 accounts={store.walletAccounts}
                 transactions={store.transactions}
                 selectedMonth={selectedMonth}
+                selectedAccountId={store.walletSelectedAccountId}
+                onSelectAccountId={store.setWalletSelectedAccountId}
                 privacyHidden={store.walletPrivacyHidden}
                 onTogglePrivacy={store.toggleWalletPrivacy}
                 onAddAccount={store.addWalletAccount}
                 onUpdateAccount={store.updateWalletAccount}
                 onDeleteAccount={store.deleteWalletAccount}
+                onReorderAccount={store.reorderWalletAccount}
                 onCalibrateBalance={store.calibrateWalletBalance}
                 onTransfer={store.transferBetweenAccounts}
                 onQuickAddForAccount={(account: WalletAccount) => {
@@ -444,6 +639,8 @@ export function App() {
                   onOpenSettings={() => setActiveTab('manage')}
                   onRefreshVisionUsage={store.refreshVisionUsage}
                   onAiStateChange={setImportBgState}
+                  incomingFile={incomingImportFile}
+                  onConsumedIncomingFile={() => setIncomingImportFile(null)}
                   onNotify={showToast}
                 />
               </div>
@@ -510,6 +707,7 @@ export function App() {
                 onOpenUpdateNotice={() => setShowUpdateNotice(true)}
                 onOpenLegalDisclaimer={() => setShowLegalModal(true)}
                 onCheckUpdate={() => setManualUpdateCheckTick((n) => n + 1)}
+                onSyncPendingAutoNotifications={() => syncPendingAutoEvents(false)}
                 onNotify={showToast}
               />
             )}
@@ -520,71 +718,79 @@ export function App() {
         <BottomNav
           activeTab={activeTab}
           onSelectTab={setActiveTab}
-          onOpenQuickAdd={() => {
-            setQuickAddPreset(null);
-            setQuickAddOpen(true);
-          }}
+          onOpenQuickAdd={handleOpenQuickAdd}
         />
 
-        {/* 快速记账弹窗 */}
-        <QuickAddSheet
-          open={quickAddOpen}
-          categories={store.categories}
-          transactions={store.transactions}
-          customRules={store.customRules}
-          visionConfig={store.visionConfig}
-          defaultSource={quickAddPreset?.source}
-          defaultAccountId={quickAddPreset?.accountId}
-          defaultBankName={quickAddPreset?.bankName}
-          onClose={() => {
-            setQuickAddOpen(false);
-            setQuickAddPreset(null);
-          }}
-          onSave={(tx) => {
-            store.addTransaction(tx);
-            setSelectedMonth(tx.date.slice(0, 7));
-            showToast('已记入账单');
-          }}
-          onSaveBatch={(txs) => {
-            for (const tx of txs) store.addTransaction(tx);
-            if (txs.length > 0) setSelectedMonth(txs[0].date.slice(0, 7));
-          }}
-          onOpenSettings={() => setActiveTab('manage')}
-          onRefreshVisionUsage={store.refreshVisionUsage}
-          onNotify={showToast}
-        />
+        {/* 快速记账弹窗（按需懒加载，不阻塞首屏冷启动） */}
+        {quickAddOpen && (
+          <Suspense fallback={null}>
+            <QuickAddSheet
+              open={quickAddOpen}
+              categories={store.categories}
+              transactions={store.transactions}
+              customRules={store.customRules}
+              visionConfig={store.visionConfig}
+              defaultSource={quickAddPreset?.source}
+              defaultAccountId={quickAddPreset?.accountId}
+              defaultBankName={quickAddPreset?.bankName}
+              incomingScreenshot={incomingQuickScreenshot}
+              onConsumedIncomingScreenshot={() => setIncomingQuickScreenshot(null)}
+              onClose={() => {
+                setQuickAddOpen(false);
+                setQuickAddPreset(null);
+                setIncomingQuickScreenshot(null);
+              }}
+              onSave={(tx) => {
+                store.addTransaction(tx);
+                setSelectedMonth(tx.date.slice(0, 7));
+                showToast('已记入账单');
+              }}
+              onSaveBatch={(txs) => {
+                for (const tx of txs) store.addTransaction(tx);
+                if (txs.length > 0) setSelectedMonth(txs[0].date.slice(0, 7));
+              }}
+              onOpenSettings={() => setActiveTab('manage')}
+              onRefreshVisionUsage={store.refreshVisionUsage}
+              onNotify={showToast}
+            />
+          </Suspense>
+        )}
 
-        {/* 账单编辑与规则记忆弹窗 */}
-        <TransactionDetailSheet
-          transaction={editingTx}
-          allTransactions={store.transactions}
-          categories={store.categories}
-          onClose={() => setEditingTx(null)}
-          onUpdate={(id, patch, rememberRule) => {
-            const syncedOthers = store.updateTransactionWithRule(id, patch, rememberRule);
-            if (rememberRule) {
-              store.upsertCustomRule(
-                rememberRule.keyword,
-                rememberRule.categoryId,
-                rememberRule.type
-              );
-              showToast(
-                syncedOthers > 0
-                  ? `已记住规则「${rememberRule.keyword}」，并同步归类其余 ${syncedOthers} 笔同类账单`
-                  : `已更新分类，并记住规则「${rememberRule.keyword}」`
-              );
-            } else {
-              showToast('账单修改已保存');
-            }
-          }}
-          onDelete={(id) => {
-            store.deleteTransaction(id);
-            showToast('已删除该笔账单');
-          }}
-          onOpenOrderEnrich={(id) => openOrderEnrich(id)}
-          onAIClassifySingle={(tx) => handleAIClassifyBills([tx])}
-          aiClassifying={aiClassifying}
-        />
+        {/* 账单编辑与规则记忆弹窗（按需懒加载） */}
+        {editingTx && (
+          <Suspense fallback={null}>
+            <TransactionDetailSheet
+              transaction={editingTx}
+              allTransactions={store.transactions}
+              categories={store.categories}
+              onClose={() => setEditingTx(null)}
+              onUpdate={(id, patch, rememberRule) => {
+                const syncedOthers = store.updateTransactionWithRule(id, patch, rememberRule);
+                if (rememberRule) {
+                  store.upsertCustomRule(
+                    rememberRule.keyword,
+                    rememberRule.categoryId,
+                    rememberRule.type
+                  );
+                  showToast(
+                    syncedOthers > 0
+                      ? `已记住规则「${rememberRule.keyword}」，并同步归类其余 ${syncedOthers} 笔同类账单`
+                      : `已更新分类，并记住规则「${rememberRule.keyword}」`
+                  );
+                } else {
+                  showToast('账单修改已保存');
+                }
+              }}
+              onDelete={(id) => {
+                store.deleteTransaction(id);
+                showToast('已删除该笔账单');
+              }}
+              onOpenOrderEnrich={(id) => openOrderEnrich(id)}
+              onAIClassifySingle={(tx) => handleAIClassifyBills([tx])}
+              aiClassifying={aiClassifying}
+            />
+          </Suspense>
+        )}
 
         {/* 视觉 AI 补全缺明细订单弹窗（开启后保活挂载，关闭仅最小化不中断后台识别） */}
         {(enrichMounted || enrichOpen) && (

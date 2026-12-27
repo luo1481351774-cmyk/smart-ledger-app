@@ -29,8 +29,11 @@ import {
   loadTransactionsFromIdb,
   loadTransferRedPacketLimit,
   loadWalletAccounts,
+  loadWalletAccountsFromIdb,
   loadWalletPrivacyHidden,
+  loadWalletSelectedAccountId,
   loadWalletTransfers,
+  loadWalletTransfersFromIdb,
   saveCategories,
   saveCustomRules,
   saveImportHistory,
@@ -40,6 +43,7 @@ import {
   saveTransferRedPacketLimit,
   saveWalletAccounts,
   saveWalletPrivacyHidden,
+  saveWalletSelectedAccountId,
   saveWalletTransfers,
 } from '../utils/storage';
 import { inferThemeForBankName } from '../utils/walletEngine';
@@ -50,8 +54,8 @@ import {
   mergeCategoriesWithBuiltIns,
   saveNativeAutoBackup,
 } from '../utils/nativeBackup';
+import type { AIClassificationResult } from '../utils/visionOrderExtractor';
 import {
-  AIClassificationResult,
   VisionAIConfig,
   VisionPresetId,
   VisionUsageStats,
@@ -60,7 +64,7 @@ import {
   resetVisionUsageStats,
   saveVisionAIConfig,
   switchVisionPreset,
-} from '../utils/visionOrderExtractor';
+} from '../utils/visionConfig';
 
 function createUniqueId(prefix: string): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -90,6 +94,9 @@ export function useLedgerStore() {
   const [walletPrivacyHidden, setWalletPrivacyHiddenState] = useState<boolean>(() =>
     loadWalletPrivacyHidden()
   );
+  const [walletSelectedAccountId, setWalletSelectedAccountIdState] = useState<string>(() =>
+    loadWalletSelectedAccountId()
+  );
   const [visionConfig, setVisionConfigState] = useState<VisionAIConfig>(() =>
     loadVisionAIConfig()
   );
@@ -105,7 +112,9 @@ export function useLedgerStore() {
   // 同时保护冷启动水合完成前绝不用空数组覆盖 IndexedDB 中的数万笔历史账单
   const userMutatedTxRef = useRef(false);
   const userMutatedHistoryRef = useRef(false);
+  const userMutatedWalletRef = useRef(false);
   const idbHydratedRef = useRef(false);
+  const walletIdbHydratedRef = useRef(false);
   const latestTransactionsRef = useRef(transactions);
   const pendingSaveRef = useRef(false);
   latestTransactionsRef.current = transactions;
@@ -180,6 +189,23 @@ export function useLedgerStore() {
         setImportHistory((prev) => (idbHist.length >= prev.length ? idbHist : prev));
       }
     });
+
+    // 从大容量 IndexedDB 恢复钱包卡片（含高清自定义卡面）与转账流水，防止超出 localStorage 配额后丢失
+    void Promise.all([
+      loadWalletAccountsFromIdb().catch(() => null),
+      loadWalletTransfersFromIdb().catch(() => null),
+    ]).then(([idbAccounts, idbTransfers]) => {
+      walletIdbHydratedRef.current = true;
+      if (!active || userMutatedWalletRef.current) return;
+      if (idbAccounts && idbAccounts.length > 0) {
+        setWalletAccounts(idbAccounts);
+      }
+      if (idbTransfers && idbTransfers.length > 0) {
+        setWalletTransfers((prev) =>
+          idbTransfers.length >= prev.length ? idbTransfers : prev
+        );
+      }
+    });
     return () => {
       active = false;
     };
@@ -224,9 +250,19 @@ export function useLedgerStore() {
   );
   useEffect(() => saveThemeMode(themeMode), [themeMode]);
   useEffect(() => saveImportHistory(importHistory), [importHistory]);
-  useEffect(() => saveWalletAccounts(walletAccounts), [walletAccounts]);
-  useEffect(() => saveWalletTransfers(walletTransfers), [walletTransfers]);
+  useEffect(() => {
+    if (!walletIdbHydratedRef.current && !userMutatedWalletRef.current) return;
+    saveWalletAccounts(walletAccounts);
+  }, [walletAccounts]);
+  useEffect(() => {
+    if (!walletIdbHydratedRef.current && !userMutatedWalletRef.current) return;
+    saveWalletTransfers(walletTransfers);
+  }, [walletTransfers]);
   useEffect(() => saveWalletPrivacyHidden(walletPrivacyHidden), [walletPrivacyHidden]);
+  useEffect(
+    () => saveWalletSelectedAccountId(walletSelectedAccountId),
+    [walletSelectedAccountId]
+  );
   useEffect(() => saveVisionAIConfig(visionConfig), [visionConfig]);
 
   // 主题模式应用
@@ -670,6 +706,7 @@ export function useLedgerStore() {
 
   const addWalletAccount = useCallback(
     (input: Omit<WalletAccount, 'id' | 'order' | 'createdAt' | 'balanceUpdatedAt'>) => {
+      userMutatedWalletRef.current = true;
       const created: WalletAccount = {
         ...input,
         id: createUniqueId('acc'),
@@ -685,6 +722,7 @@ export function useLedgerStore() {
 
   const updateWalletAccount = useCallback(
     (id: string, patch: Partial<Omit<WalletAccount, 'id' | 'createdAt'>>) => {
+      userMutatedWalletRef.current = true;
       setWalletAccounts((prev) =>
         prev.map((acc) => (acc.id === id ? { ...acc, ...patch } : acc))
       );
@@ -693,14 +731,31 @@ export function useLedgerStore() {
   );
 
   const deleteWalletAccount = useCallback((id: string) => {
+    userMutatedWalletRef.current = true;
     setWalletAccounts((prev) =>
       prev.filter((acc) => acc.id !== id).map((acc, idx) => ({ ...acc, order: idx }))
     );
   }, []);
 
+  const reorderWalletAccount = useCallback((id: string, direction: 'up' | 'down') => {
+    userMutatedWalletRef.current = true;
+    setWalletAccounts((prev) => {
+      const sorted = [...prev].sort((a, b) => a.order - b.order);
+      const idx = sorted.findIndex((a) => a.id === id);
+      if (idx === -1) return prev;
+      const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
+      if (targetIdx < 0 || targetIdx >= sorted.length) return prev;
+      const tmp = sorted[idx];
+      sorted[idx] = sorted[targetIdx];
+      sorted[targetIdx] = tmp;
+      return sorted.map((acc, i) => ({ ...acc, order: i }));
+    });
+  }, []);
+
   const calibrateWalletBalance = useCallback((id: string, newBalance: number) => {
     const clean = Math.round(newBalance * 100) / 100;
     if (!Number.isFinite(clean)) return;
+    userMutatedWalletRef.current = true;
     setWalletAccounts((prev) =>
       prev.map((acc) =>
         acc.id === id
@@ -720,6 +775,7 @@ export function useLedgerStore() {
     ) => {
       const cleanAmt = Math.round(Math.abs(amount) * 100) / 100;
       if (cleanAmt <= 0 || fromAccountId === toAccountId) return false;
+      userMutatedWalletRef.current = true;
       const now = Date.now();
       setWalletAccounts((prev) =>
         prev.map((acc) => {
@@ -762,6 +818,7 @@ export function useLedgerStore() {
    */
   const syncBankBalanceToWallet = useCallback((latest?: BankLatestBalance): string | null => {
     if (!latest || !Number.isFinite(latest.balance)) return null;
+    userMutatedWalletRef.current = true;
     const targetBank = latest.bankName.trim() || '银行卡';
     let syncedName: string | null = null;
 
@@ -902,6 +959,7 @@ export function useLedgerStore() {
     }
     userMutatedTxRef.current = true;
     userMutatedHistoryRef.current = true;
+    userMutatedWalletRef.current = true;
     setTransactions(backup.transactions);
     if (Array.isArray(backup.categories) && backup.categories.length > 0) {
       setCategories(mergeCategoriesWithBuiltIns(backup.categories));
@@ -947,6 +1005,8 @@ export function useLedgerStore() {
     void clearNativePrivateBackup();
   }, []);
 
+  const clearRecoveredNotice = useCallback(() => setRecoveredNotice(null), []);
+
   return {
     transactions,
     categories,
@@ -958,11 +1018,12 @@ export function useLedgerStore() {
     walletAccounts,
     walletTransfers,
     walletPrivacyHidden,
+    walletSelectedAccountId,
     visionConfig,
     visionUsage,
     lastNativeBackupAt,
     recoveredNotice,
-    clearRecoveredNotice: () => setRecoveredNotice(null),
+    clearRecoveredNotice,
     addTransaction,
     updateTransaction,
     updateTransactionWithRule,
@@ -983,9 +1044,11 @@ export function useLedgerStore() {
     setTransferRedPacketLimit,
     setThemeMode,
     toggleWalletPrivacy,
+    setWalletSelectedAccountId: setWalletSelectedAccountIdState,
     addWalletAccount,
     updateWalletAccount,
     deleteWalletAccount,
+    reorderWalletAccount,
     calibrateWalletBalance,
     transferBetweenAccounts,
     syncBankBalanceToWallet,

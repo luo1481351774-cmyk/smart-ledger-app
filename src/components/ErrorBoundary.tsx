@@ -1,9 +1,11 @@
 import React from 'react';
 import { AlertTriangle, Download, RefreshCw } from 'lucide-react';
+import { idbGet } from '../utils/indexedDb';
 
 interface ErrorBoundaryState {
   hasError: boolean;
   errorMessage: string;
+  exportNotice: string;
 }
 
 export class ErrorBoundary extends React.Component<
@@ -12,23 +14,57 @@ export class ErrorBoundary extends React.Component<
 > {
   constructor(props: { children: React.ReactNode }) {
     super(props);
-    this.state = { hasError: false, errorMessage: '' };
+    this.state = { hasError: false, errorMessage: '', exportNotice: '' };
   }
 
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
     return {
       hasError: true,
       errorMessage: error?.message || '页面渲染出现意外异常',
+      exportNotice: '',
     };
   }
 
-  handleEmergencyExport = () => {
+  handleEmergencyExport = async () => {
     try {
+      const readLocal = <T,>(key: string, fallback: T): T => {
+        try {
+          const raw = localStorage.getItem(key);
+          return raw ? (JSON.parse(raw) as T) : fallback;
+        } catch {
+          return fallback;
+        }
+      };
+
+      const [idbTxs, idbHistory, idbAccounts, idbTransfers] = await Promise.all([
+        idbGet<unknown[]>('smart_ledger_transactions_v1').catch(() => null),
+        idbGet<unknown[]>('smart_ledger_import_history_v1').catch(() => null),
+        idbGet<unknown[]>('smart_ledger_wallet_accounts_v1').catch(() => null),
+        idbGet<unknown[]>('smart_ledger_wallet_transfers_v1').catch(() => null),
+      ]);
+
+      const localTxs = readLocal<unknown[]>('smart_ledger_transactions_v1', []);
+      const transactions =
+        Array.isArray(idbTxs) && idbTxs.length >= localTxs.length ? idbTxs : localTxs;
+
       const payload = {
+        version: '1.0',
         exportedAt: new Date().toISOString(),
-        transactions: JSON.parse(localStorage.getItem('smart_ledger_transactions_v1') || '[]'),
-        categories: JSON.parse(localStorage.getItem('smart_ledger_categories_v1') || '[]'),
-        customRules: JSON.parse(localStorage.getItem('smart_ledger_rules_v1') || '[]'),
+        transactions,
+        categories: readLocal<unknown[]>('smart_ledger_categories_v1', []),
+        customRules: readLocal<unknown[]>('smart_ledger_rules_v1', []),
+        importHistory:
+          Array.isArray(idbHistory) && idbHistory.length > 0
+            ? idbHistory
+            : readLocal<unknown[]>('smart_ledger_import_history_v1', []),
+        walletAccounts:
+          Array.isArray(idbAccounts) && idbAccounts.length > 0
+            ? idbAccounts
+            : readLocal<unknown[]>('smart_ledger_wallet_accounts_v1', []),
+        walletTransfers:
+          Array.isArray(idbTransfers) && idbTransfers.length > 0
+            ? idbTransfers
+            : readLocal<unknown[]>('smart_ledger_wallet_transfers_v1', []),
       };
       const blob = new Blob([JSON.stringify(payload, null, 2)], {
         type: 'application/json',
@@ -41,8 +77,9 @@ export class ErrorBoundary extends React.Component<
       a.click();
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
+      this.setState({ exportNotice: `已导出 ${transactions.length} 笔账单与钱包备份` });
     } catch {
-      // ignore
+      this.setState({ exportNotice: '导出失败，请刷新页面后在设置中导出' });
     }
   };
 
@@ -81,12 +118,17 @@ export class ErrorBoundary extends React.Component<
             </button>
             <button
               type="button"
-              onClick={this.handleEmergencyExport}
+              onClick={() => void this.handleEmergencyExport()}
               className="w-full h-10 rounded-xl bg-slate-100 dark:bg-white/[0.07] text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
             >
               <Download className="w-4 h-4" />
               <span>导出紧急备份 (JSON)</span>
             </button>
+            {this.state.exportNotice && (
+              <p className="text-[11px] text-emerald-600 dark:text-emerald-400">
+                {this.state.exportNotice}
+              </p>
+            )}
           </div>
         </div>
       </div>

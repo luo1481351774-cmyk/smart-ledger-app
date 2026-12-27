@@ -23,6 +23,7 @@ const STORAGE_KEYS = {
   walletAccounts: 'smart_ledger_wallet_accounts_v1',
   walletTransfers: 'smart_ledger_wallet_transfers_v1',
   walletPrivacyHidden: 'smart_ledger_wallet_privacy_v1',
+  walletSelectedAccountId: 'smart_ledger_wallet_selected_acc_v1',
 } as const;
 
 const CURRENT_CATEGORIES_SCHEMA_VERSION = 4;
@@ -194,18 +195,43 @@ export function loadWalletAccounts(): WalletAccount[] {
   return saved;
 }
 
+export async function loadWalletAccountsFromIdb(): Promise<WalletAccount[] | null> {
+  const data = await idbGet<WalletAccount[]>(STORAGE_KEYS.walletAccounts);
+  return Array.isArray(data) && data.length > 0 ? data : null;
+}
+
 export function saveWalletAccounts(accounts: WalletAccount[]): void {
   void idbSet(STORAGE_KEYS.walletAccounts, accounts);
-  safeWriteJson(STORAGE_KEYS.walletAccounts, accounts);
+  const wrote = safeWriteJson(STORAGE_KEYS.walletAccounts, accounts);
+  if (!wrote) {
+    // 当上传了多张高清自定义卡面图超出 localStorage 配额时，移除过期镜像，统一由大容量 IndexedDB 托管
+    try {
+      localStorage.removeItem(STORAGE_KEYS.walletAccounts);
+    } catch {
+      // ignore
+    }
+  }
 }
 
 export function loadWalletTransfers(): WalletTransfer[] {
   return safeReadJson<WalletTransfer[]>(STORAGE_KEYS.walletTransfers, []);
 }
 
+export async function loadWalletTransfersFromIdb(): Promise<WalletTransfer[] | null> {
+  const data = await idbGet<WalletTransfer[]>(STORAGE_KEYS.walletTransfers);
+  return Array.isArray(data) ? data : null;
+}
+
 export function saveWalletTransfers(transfers: WalletTransfer[]): void {
   void idbSet(STORAGE_KEYS.walletTransfers, transfers);
-  safeWriteJson(STORAGE_KEYS.walletTransfers, transfers);
+  const wrote = safeWriteJson(STORAGE_KEYS.walletTransfers, transfers);
+  if (!wrote) {
+    try {
+      localStorage.removeItem(STORAGE_KEYS.walletTransfers);
+    } catch {
+      // ignore
+    }
+  }
 }
 
 export function loadWalletPrivacyHidden(): boolean {
@@ -214,4 +240,12 @@ export function loadWalletPrivacyHidden(): boolean {
 
 export function saveWalletPrivacyHidden(hidden: boolean): void {
   safeWriteJson(STORAGE_KEYS.walletPrivacyHidden, hidden);
+}
+
+export function loadWalletSelectedAccountId(): string {
+  return safeReadJson<string>(STORAGE_KEYS.walletSelectedAccountId, '');
+}
+
+export function saveWalletSelectedAccountId(id: string): void {
+  safeWriteJson(STORAGE_KEYS.walletSelectedAccountId, id);
 }

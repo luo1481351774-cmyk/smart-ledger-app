@@ -37,6 +37,8 @@ interface QuickAddSheetProps {
   defaultSource?: BillSource;
   defaultAccountId?: string;
   defaultBankName?: string;
+  incomingScreenshot?: File | null;
+  onConsumedIncomingScreenshot?: () => void;
   onClose: () => void;
   onSave: (tx: Omit<Transaction, 'id'>) => void;
   onSaveBatch?: (txs: Array<Omit<Transaction, 'id'>>) => void;
@@ -72,6 +74,8 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
   defaultSource,
   defaultAccountId,
   defaultBankName,
+  incomingScreenshot,
+  onConsumedIncomingScreenshot,
   onClose,
   onSave,
   onSaveBatch,
@@ -200,9 +204,7 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
     setRecognizedTime(bill.time);
   };
 
-  const handleScreenshotUpload = async (files: FileList | null) => {
-    if (!files || files.length === 0) return;
-    const file = files[0];
+  const handleScreenshotFile = async (file: File) => {
     if (!visionConfig?.apiKey?.trim()) {
       setScanError('请先在「设置 → AI 识别」填写免费视觉 AI Key（如智谱 glm-4v-flash）');
       if (screenshotInputRef.current) screenshotInputRef.current.value = '';
@@ -245,6 +247,20 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
       if (screenshotInputRef.current) screenshotInputRef.current.value = '';
     }
   };
+
+  const handleScreenshotUpload = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    await handleScreenshotFile(files[0]);
+  };
+
+  // 接收来自系统「分享到轻账」的付款截图，自动触发视觉 AI 识图填单
+  useEffect(() => {
+    if (!open || !incomingScreenshot) return;
+    const f = incomingScreenshot;
+    onConsumedIncomingScreenshot?.();
+    void handleScreenshotFile(f);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, incomingScreenshot]);
 
   const handleSaveAllScanned = () => {
     if (scannedBills.length === 0) return;
