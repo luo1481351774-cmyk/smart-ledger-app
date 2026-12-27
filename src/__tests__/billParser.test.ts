@@ -7,9 +7,10 @@ import {
   SAMPLE_PDD_ORDERS_TEXT,
   SAMPLE_WECHAT_CSV,
 } from '../data/sampleBills';
-import { CategoryRule, Transaction } from '../types/ledger';
+import { CategoryRule, Transaction, WalletAccount } from '../types/ledger';
 import { parseBillArrayBuffer, parseBillRows, parseBillText } from '../utils/billParser';
 import { reconstructPdfTableRows } from '../utils/pdfBillParser';
+import { computeWalletSnapshot } from '../utils/walletEngine';
 import { buildLocalLearningIndex, categorizeTransaction } from '../utils/categorizer';
 import {
   extractOrdersFromText,
@@ -969,5 +970,105 @@ describe('WeChat Pay & Alipay Bill Parser + Auto-Categorizer', () => {
       expect(uniqlo?.type).toBe('expense');
       expect(uniqlo?.categoryId).toBe('fashion');
     });
+  });
+
+  it('computes wallet net worth, liabilities, post-calibration balance deltas, and extracts latest bank balance', () => {
+    const t0 = new Date(2026, 11, 10, 12, 0).getTime();
+    const tBefore = new Date(2026, 11, 5, 10, 0).getTime();
+    const tAfter1 = new Date(2026, 11, 12, 9, 0).getTime();
+    const tAfter2 = new Date(2026, 11, 15, 18, 0).getTime();
+
+    const accounts: WalletAccount[] = [
+      {
+        id: 'acc_cmb',
+        name: '招商银行',
+        kind: 'bank',
+        bankName: '招商银行',
+        themeId: 'cmb',
+        baseBalance: 10000,
+        balanceUpdatedAt: t0,
+        includeInTotal: true,
+        order: 0,
+        createdAt: '2026-12-01T00:00:00Z',
+      },
+      {
+        id: 'acc_credit',
+        name: '招行信用卡',
+        kind: 'credit',
+        themeId: 'obsidian',
+        baseBalance: -1500,
+        balanceUpdatedAt: t0,
+        includeInTotal: true,
+        order: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+      },
+      {
+        id: 'acc_hidden',
+        name: '备用金',
+        kind: 'cash',
+        themeId: 'gold',
+        baseBalance: 5000,
+        balanceUpdatedAt: t0,
+        includeInTotal: false,
+        order: 2,
+        createdAt: '2026-12-01T00:00:00Z',
+      },
+    ];
+
+    const txs: Transaction[] = [
+      // 校准前的旧交易：不应重复扣除余额
+      {
+        id: 'tx_old',
+        type: 'expense',
+        amount: 200,
+        categoryId: 'food',
+        title: '旧消费',
+        date: '2026-12-05',
+        time: '10:00',
+        timestamp: tBefore,
+        source: 'bank',
+        bankName: '招商银行',
+      },
+      // 校准后的新消费：应从 10000 扣除 300 -> 9700
+      {
+        id: 'tx_new_exp',
+        type: 'expense',
+        amount: 300,
+        categoryId: 'food',
+        title: '聚餐',
+        date: '2026-12-12',
+        time: '09:00',
+        timestamp: tAfter1,
+        source: 'bank',
+        bankName: '招商银行',
+      },
+      // 校准后的新收入：9700 + 800 -> 10500
+      {
+        id: 'tx_new_inc',
+        type: 'income',
+        amount: 800,
+        categoryId: 'bonus',
+        title: '奖金',
+        date: '2026-12-15',
+        time: '18:00',
+        timestamp: tAfter2,
+        source: 'bank',
+        bankName: '招商银行',
+      },
+    ];
+
+    const snap = computeWalletSnapshot(accounts, txs, '2026-12');
+    expect(snap.byAccountId.get('acc_cmb')?.currentBalance).toBe(10500);
+    expect(snap.byAccountId.get('acc_cmb')?.monthExpense).toBe(500); // 200 + 300
+    expect(snap.byAccountId.get('acc_cmb')?.monthIncome).toBe(800);
+    expect(snap.totalAssets).toBe(10500); // 不计入 acc_hidden
+    expect(snap.totalLiabilities).toBe(1500);
+    expect(snap.netWorth).toBe(9000); // 10500 - 1500
+    expect(snap.includedCount).toBe(2);
+
+    // 验证银行账单自动提取最新余额
+    const bankRes = parseBillText(SAMPLE_BANK_CSV, 'cmb.csv', [], [], DEFAULT_CATEGORIES);
+    expect(bankRes.latestBankBalance?.bankName).toBe('招商银行');
+    expect(bankRes.latestBankBalance?.balance).toBeGreaterThan(0);
   });
 });

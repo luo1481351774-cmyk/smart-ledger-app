@@ -5,7 +5,10 @@ import {
   ImportHistoryEntry,
   ThemeMode,
   Transaction,
+  WalletAccount,
+  WalletTransfer,
 } from '../types/ledger';
+import { DEFAULT_WALLET_ACCOUNTS } from './walletEngine';
 import { idbGet, idbSet } from './indexedDb';
 
 const STORAGE_KEYS = {
@@ -17,6 +20,9 @@ const STORAGE_KEYS = {
   transferRedPacketLimit: 'smart_ledger_transfer_red_packet_limit_v1',
   theme: 'smart_ledger_theme_v1',
   importHistory: 'smart_ledger_import_history_v1',
+  walletAccounts: 'smart_ledger_wallet_accounts_v1',
+  walletTransfers: 'smart_ledger_wallet_transfers_v1',
+  walletPrivacyHidden: 'smart_ledger_wallet_privacy_v1',
 } as const;
 
 const CURRENT_CATEGORIES_SCHEMA_VERSION = 4;
@@ -178,4 +184,34 @@ export function loadImportHistory(): ImportHistoryEntry[] {
 export function saveImportHistory(history: ImportHistoryEntry[]): void {
   void idbSet(STORAGE_KEYS.importHistory, history);
   safeWriteJson(STORAGE_KEYS.importHistory, history);
+}
+
+export function loadWalletAccounts(): WalletAccount[] {
+  const saved = safeReadJson<WalletAccount[] | null>(STORAGE_KEYS.walletAccounts, null);
+  if (!saved || !Array.isArray(saved) || saved.length === 0) {
+    return DEFAULT_WALLET_ACCOUNTS;
+  }
+  return saved;
+}
+
+export function saveWalletAccounts(accounts: WalletAccount[]): void {
+  void idbSet(STORAGE_KEYS.walletAccounts, accounts);
+  safeWriteJson(STORAGE_KEYS.walletAccounts, accounts);
+}
+
+export function loadWalletTransfers(): WalletTransfer[] {
+  return safeReadJson<WalletTransfer[]>(STORAGE_KEYS.walletTransfers, []);
+}
+
+export function saveWalletTransfers(transfers: WalletTransfer[]): void {
+  void idbSet(STORAGE_KEYS.walletTransfers, transfers);
+  safeWriteJson(STORAGE_KEYS.walletTransfers, transfers);
+}
+
+export function loadWalletPrivacyHidden(): boolean {
+  return safeReadJson<boolean>(STORAGE_KEYS.walletPrivacyHidden, false);
+}
+
+export function saveWalletPrivacyHidden(hidden: boolean): void {
+  safeWriteJson(STORAGE_KEYS.walletPrivacyHidden, hidden);
 }

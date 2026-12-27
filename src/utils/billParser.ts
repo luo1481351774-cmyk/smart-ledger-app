@@ -1,4 +1,5 @@
 import {
+  BankLatestBalance,
   Category,
   CategoryRule,
   ExistingRefundOffset,
@@ -442,6 +443,7 @@ interface DetectedHeader {
     expenseAmount?: number;
     incomeAmount?: number;
     direction?: number;
+    balance?: number;
     paymentMethod: number;
     status: number;
     orderId: number;
@@ -656,6 +658,7 @@ function detectHeader(rows: string[][]): DetectedHeader | null {
           expenseAmount: hasBankSplitCols ? bankExpenseIdx : undefined,
           incomeAmount: hasBankSplitCols ? bankIncomeIdx : undefined,
           direction: findColumnIndex(headers, ['借贷标志', '借贷方向', '借/贷', '借贷', '交易方向', '交易标志']),
+          balance: findColumnIndex(headers, ['联机余额', '账户余额', '本次余额', '可用余额', '交易后余额', '余额(元)', '余额']),
           paymentMethod: findColumnIndex(headers, ['卡号', '交易账号', '交易卡号', '交易渠道', '支付方式']),
           status: findColumnIndex(headers, ['交易状态', '状态']),
           orderId: findColumnIndex(headers, ['流水号', '交易流水号', '参考号', '交易订单号', '凭证号', '日志号']),
@@ -734,6 +737,8 @@ export function parseBillRows(
   const detectedBankName =
     platform === 'bank' ? detectBankName(rows, fileName, headerIndex) : undefined;
   let bankProxyPaymentCount = 0;
+  let latestBankBalance: BankLatestBalance | undefined;
+  let firstBankRowTs: number | null = null;
 
   const existingExternalKeys = new Set<string>();
   const existingFingerprints = new Set<string>();
@@ -774,6 +779,29 @@ export function parseBillRows(
         : rawDateCell;
     const parsedTime = parseDateTime(rawTimeInput);
     if (!parsedTime) continue;
+
+    // 银行流水提取最新一笔余额（自动兼容升序与降序排列，用于同步到钱包银行卡）
+    if (platform === 'bank' && cols.balance !== undefined && cols.balance >= 0) {
+      const rawBalCell = cleanCell(row[cols.balance]);
+      if (rawBalCell && rawBalCell !== '-' && rawBalCell !== '--' && rawBalCell !== '/') {
+        const balParsed = parseSignedAmount(rawBalCell);
+        const signedBal = balParsed.sign === -1 ? -balParsed.value : balParsed.value;
+        if (firstBankRowTs === null) firstBankRowTs = parsedTime.timestamp;
+        const isAscending = parsedTime.timestamp >= firstBankRowTs;
+        if (
+          !latestBankBalance ||
+          parsedTime.timestamp > latestBankBalance.timestamp ||
+          (parsedTime.timestamp === latestBankBalance.timestamp && isAscending)
+        ) {
+          latestBankBalance = {
+            bankName: detectedBankName || '银行卡',
+            balance: signedBal,
+            timestamp: parsedTime.timestamp,
+            date: parsedTime.date,
+          };
+        }
+      }
+    }
 
     // 金额与方向解析：兼容微信/支付宝单列金额，以及银行「收入/支出双列」「借贷方向」「带正负号金额」
     let amount = 0;
@@ -1131,6 +1159,7 @@ export function parseBillRows(
     stats,
     matchedExistingRefunds:
       matchedExistingRefunds.length > 0 ? matchedExistingRefunds : undefined,
+    latestBankBalance,
     dateRange: minDate && maxDate ? { start: minDate, end: maxDate } : undefined,
     warnings,
   };

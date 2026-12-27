@@ -20,7 +20,60 @@ export type MatchConfidence = 'high' | 'medium' | 'low';
 
 export type ThemeMode = 'system' | 'light' | 'dark';
 
-export type TabKey = 'ledger' | 'stats' | 'import' | 'manage';
+export type TabKey = 'ledger' | 'stats' | 'wallet' | 'import' | 'manage';
+
+export type WalletAccountKind = 'wechat' | 'alipay' | 'bank' | 'credit' | 'cash' | 'other';
+
+export type WalletCardThemeId =
+  | 'wechat'
+  | 'alipay'
+  | 'cmb'
+  | 'icbc'
+  | 'ccb'
+  | 'abc'
+  | 'boc'
+  | 'indigo'
+  | 'obsidian'
+  | 'titanium'
+  | 'gold'
+  | 'rose';
+
+export interface WalletAccount {
+  id: string;
+  name: string;
+  kind: WalletAccountKind;
+  cardLast4?: string;
+  /** 绑定银行名，用于银行流水导入时自动匹配及同步余额 */
+  bankName?: string;
+  themeId: WalletCardThemeId;
+  /** 可选自定义银行卡卡面图片（支持本地压缩上传 dataURL 或图片直链 URL，纯本地保存） */
+  cardImageUrl?: string;
+  /** 上次校准/同步时的基准余额（信用卡负债可为负数） */
+  baseBalance: number;
+  /** 上次校准/同步时间戳（ms），该时间点之后的新流水自动增减余额 */
+  balanceUpdatedAt: number;
+  /** 是否计入总资产 / 净资产 */
+  includeInTotal: boolean;
+  order: number;
+  createdAt: string;
+}
+
+export interface WalletTransfer {
+  id: string;
+  fromAccountId: string;
+  toAccountId: string;
+  amount: number;
+  date: string;
+  note?: string;
+  createdAt: string;
+}
+
+export interface BankLatestBalance {
+  bankName: string;
+  balance: number;
+  timestamp: number;
+  date: string;
+}
 
 export interface Category {
   id: string;
@@ -62,6 +115,8 @@ export interface Transaction {
   time: string; // HH:mm
   timestamp: number;
   source: BillSource;
+  /** 绑定的钱包账户 ID（手动选卡记账时写入，导入账单按渠道/银行名自动匹配） */
+  accountId?: string;
   /** 银行卡账单来源名称（如：招商银行、工商银行、建设银行） */
   bankName?: string;
   paymentMethod?: string;
@@ -124,6 +179,8 @@ export interface ParsedBillResult {
   stats: ParsedBillStats;
   /** 跨账单/跨月自动匹配到的已有历史支出冲抵列表 */
   matchedExistingRefunds?: ExistingRefundOffset[];
+  /** 银行卡账单中解析出的最新一笔账户余额（用于自动同步到钱包卡片） */
+  latestBankBalance?: BankLatestBalance;
   dateRange?: { start: string; end: string };
   warnings: string[];
 }
@@ -148,6 +205,8 @@ export interface LedgerDataBackup {
   customRules: CategoryRule[];
   monthlyBudget: number;
   importHistory: ImportHistoryEntry[];
+  walletAccounts?: WalletAccount[];
+  walletTransfers?: WalletTransfer[];
   transferRedPacketLimit?: number;
   themeMode?: ThemeMode;
   visionConfig?: {

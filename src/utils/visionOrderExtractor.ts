@@ -1,5 +1,13 @@
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
-import { Category, Transaction } from '../types/ledger';
+import {
+  Category,
+  CategoryRule,
+  ParsedBillItem,
+  ParsedBillResult,
+  Transaction,
+  TransactionType,
+} from '../types/ledger';
+import { buildLocalLearningIndex, categorizeTransaction } from './categorizer';
 import {
   ExtractedOrder,
   REFUNDED_ORDER_STATUS_RE,
@@ -1590,4 +1598,441 @@ ${JSON.stringify(compactBills)}
   }
 
   return allResults;
+}
+
+export interface AIBankBillRow {
+  date: string;
+  time?: string;
+  type: TransactionType;
+  amount: number;
+  merchant?: string;
+  summary?: string;
+  note?: string;
+  isNeutral?: boolean;
+  categoryId?: string;
+}
+
+const BANK_BILL_AI_SYSTEM_PROMPT = `你是中国各大银行电子对账单/交易流水（招行、工行、建行、农行、中行、交行、邮储、浦发、兴业、中信、光大、民生、平安、广发、微众、网商等）的精准识别专家。
+
+请逐条提取账单页面/文本里的【每一笔真实交易明细】，不要遗漏，也不要把页眉、页脚、表头、合计行、余额列误当成交易金额！
+
+返回严格纯 JSON 对象（不要任何 Markdown 注释或多余文字）：
+{
+  "bankName": "招商银行" (从表头识别银行名称，认不出填 "银行卡"),
+  "transactions": [
+    {
+      "date": "YYYY-MM-DD",
+      "time": "HH:mm" (没有时间填 "12:00"),
+      "type": "expense" 或 "income",
+      "amount": 28.50 (必须为正数，严格取交易发生额，绝不能取余额列！),
+      "merchant": "对方户名或商户名（如瑞幸咖啡、中石化、某科技公司，没有留空）",
+      "summary": "交易摘要或用途（如快捷支付、代发工资、手机话费充值、跨行转出）",
+      "isNeutral": false (如果是以下情况必须设为 true：微信/支付宝/零钱/钱包充值、银行卡提现、跨行/行内转出、汇出、本人互转、朝朝宝/余额宝/理财申赎、信用卡还款；但如果是手机话费充值、加油卡充值、游戏充值、水电燃气/公交卡充值则属于真实消费，必须为 false！),
+      "categoryId": "可选：从给定分类 id 中选最匹配的"
+    }
+  ]
+}
+
+注意：
+1. 仔细区分支出（-、借、DR、出账、支出列）和收入（+、贷、CR、入账、收入列、工资、退款、分红、结息）。
+2. 每行如果有长文字换行，请合并到同一笔交易的 merchant 或 summary 中。
+3. 绝不要编造不存在的交易；如果本页没有交易明细（如封面/说明页），返回 {"bankName": "", "transactions": []}。`;
+
+export function parseAIBankBillJson(content: string): {
+  bankName: string;
+  transactions: AIBankBillRow[];
+} {
+  const cleaned = content
+    .replace(/```json\s*/gi, '')
+    .replace(/```\s*/g, '')
+    .trim();
+
+  const objMatch = cleaned.match(/\{[\s\S]*\}/);
+  const arrMatch = cleaned.match(/\[[\s\S]*\]/);
+  const candidate = (objMatch ? objMatch[0] : arrMatch ? arrMatch[0] : cleaned).replace(
+    /,\s*([}\]])/g,
+    '$1'
+  );
+
+  let parsed: unknown = null;
+  try {
+    parsed = JSON.parse(candidate);
+  } catch {
+    return { bankName: '', transactions: [] };
+  }
+
+  let bankName = '';
+  let rawList: unknown[] = [];
+  if (Array.isArray(parsed)) {
+    rawList = parsed;
+  } else if (parsed && typeof parsed === 'object') {
+    const obj = parsed as { bankName?: unknown; transactions?: unknown[] };
+    if (typeof obj.bankName === 'string') bankName = obj.bankName.trim();
+    if (Array.isArray(obj.transactions)) rawList = obj.transactions;
+  }
+
+  const out: AIBankBillRow[] = [];
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') continue;
+    const row = item as Record<string, unknown>;
+    const rawDate = String(row.date || '').trim();
+    const dm = rawDate.match(/(\d{4})[-/.年]?(\d{1,2})[-/.月]?(\d{1,2})/);
+    if (!dm) continue;
+    const pad = (n: string) => n.padStart(2, '0');
+    const date = `${dm[1]}-${pad(dm[2])}-${pad(dm[3])}`;
+
+    const rawTime = String(row.time || '').trim();
+    const tm = rawTime.match(/(\d{1,2}):(\d{2})/);
+    const time = tm ? `${pad(tm[1])}:${tm[2]}` : '12:00';
+
+    const rawAmt = String(row.amount ?? '').replace(/[¥￥,\s+元]/g, '');
+    const amtNum = Number.parseFloat(rawAmt);
+    if (!Number.isFinite(amtNum) || amtNum === 0) continue;
+    const amount = Math.round(Math.abs(amtNum) * 100) / 100;
+
+    const type: TransactionType =
+      row.type === 'income' || String(row.type || '').includes('收') ? 'income' : 'expense';
+    const merchant = typeof row.merchant === 'string' ? row.merchant.trim() || undefined : undefined;
+    const summary = typeof row.summary === 'string' ? row.summary.trim() || undefined : undefined;
+    const note = typeof row.note === 'string' ? row.note.trim() || undefined : undefined;
+    const isNeutral = Boolean(row.isNeutral);
+    const categoryId =
+      typeof row.categoryId === 'string' ? row.categoryId.trim() || undefined : undefined;
+
+    out.push({ date, time, type, amount, merchant, summary, note, isNeutral, categoryId });
+  }
+
+  return { bankName, transactions: out };
+}
+
+function buildParsedBankResultFromAIRows(
+  rows: AIBankBillRow[],
+  bankName: string,
+  fileName: string,
+  encodingLabel: string,
+  existingTransactions: Transaction[],
+  customRules: CategoryRule[],
+  categories: Category[],
+  extraWarnings: string[] = []
+): ParsedBillResult {
+  const existingFps = new Set<string>();
+  for (const tx of existingTransactions) {
+    const amt = tx.originalAmount ?? tx.amount;
+    existingFps.add(`${tx.date}|${amt.toFixed(2)}|${tx.type}|${tx.merchant || ''}|${tx.product || ''}`);
+  }
+  const seenBatch = new Set<string>();
+  const learningIndex = buildLocalLearningIndex(existingTransactions);
+  const validCatIds = new Set(categories.map((c) => c.id));
+  const validCatById = new Map(categories.map((c) => [c.id, c]));
+
+  const items: ParsedBillItem[] = [];
+  let minDate = '';
+  let maxDate = '';
+  let proxyPayCount = 0;
+
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    const [y, m, d] = r.date.split('-').map(Number);
+    const [hh, mm] = (r.time || '12:00').split(':').map(Number);
+    const timestamp = new Date(y, m - 1, d, hh || 12, mm || 0).getTime();
+
+    const combined = `${r.merchant || ''} ${r.summary || ''} ${r.note || ''}`;
+    if (/(财付通|微信支付|支付宝|美团支付|抖音支付)/.test(combined)) {
+      proxyPayCount++;
+    }
+
+    const fp = `${r.date}|${r.amount.toFixed(2)}|${r.type}|${r.merchant || ''}|${r.summary || ''}`;
+    const isDuplicate = existingFps.has(fp) || seenBatch.has(fp);
+    seenBatch.add(fp);
+
+    const localCat = categorizeTransaction(
+      {
+        type: r.type,
+        amount: r.amount,
+        merchant: r.merchant,
+        product: r.summary,
+        note: r.note,
+      },
+      customRules,
+      categories,
+      learningIndex
+    );
+
+    const aiCatValid =
+      r.categoryId &&
+      validCatIds.has(r.categoryId) &&
+      validCatById.get(r.categoryId)?.type === r.type
+        ? r.categoryId
+        : undefined;
+
+    const useAiFallback =
+      (localCat.matchReason === 'fallback' || localCat.categoryId === 'other_expense' || localCat.categoryId === 'other_income') &&
+      aiCatValid &&
+      aiCatValid !== 'other_expense' &&
+      aiCatValid !== 'other_income';
+
+    const categoryId = useAiFallback ? aiCatValid! : localCat.categoryId;
+    const matchReason = useAiFallback ? ('ai_classified' as const) : localCat.matchReason;
+    const confidence = useAiFallback ? ('high' as const) : localCat.confidence;
+
+    const title = (r.merchant || r.summary || '银行流水').slice(0, 32);
+    const isNeutral = Boolean(r.isNeutral);
+    const selected = !isDuplicate && !isNeutral;
+
+    if (!minDate || r.date < minDate) minDate = r.date;
+    if (!maxDate || r.date > maxDate) maxDate = r.date;
+
+    items.push({
+      id: `bank_ai_${Date.now()}_${i}`,
+      type: r.type,
+      amount: r.amount,
+      categoryId,
+      title,
+      merchant: r.merchant,
+      product: r.summary,
+      note: r.note,
+      date: r.date,
+      time: r.time || '12:00',
+      timestamp: Number.isFinite(timestamp) ? timestamp : Date.now(),
+      source: 'bank',
+      bankName: bankName || '银行卡',
+      paymentMethod: bankName || '银行卡',
+      matchReason,
+      matchedKeyword: useAiFallback ? 'AI银行识单' : localCat.matchedKeyword,
+      confidence,
+      selected,
+      isDuplicate,
+      isNeutral,
+      isRefundOrClosed: false,
+    });
+  }
+
+  items.sort((a, b) => b.timestamp - a.timestamp);
+  const validItems = items.filter((it) => !it.isNeutral);
+  const warnings = [...extraWarnings];
+  if (proxyPayCount > 0) {
+    warnings.push(
+      `检测到 ${proxyPayCount} 笔含「微信支付/支付宝/财付通」等第三方代扣流水；如果你已导入过微信/支付宝账单，建议取消勾选避免重复计算。`
+    );
+  }
+
+  return {
+    platform: 'bank',
+    bankName: bankName || '银行卡',
+    fileName,
+    encoding: encodingLabel,
+    dateRange: minDate && maxDate ? { start: minDate, end: maxDate } : undefined,
+    items,
+    stats: {
+      totalRows: rows.length,
+      validCount: validItems.filter((it) => !it.isDuplicate).length,
+      expenseCount: validItems.filter((it) => it.type === 'expense' && !it.isDuplicate).length,
+      incomeCount: validItems.filter((it) => it.type === 'income' && !it.isDuplicate).length,
+      duplicateCount: validItems.filter((it) => it.isDuplicate).length,
+      neutralCount: items.filter((it) => it.isNeutral).length,
+      refundOrClosedCount: 0,
+      refundedOffsetCount: 0,
+      autoCategorizedCount: validItems.filter(
+        (it) => it.confidence !== 'low' && it.matchReason !== 'fallback'
+      ).length,
+      needsReviewCount: validItems.filter(
+        (it) => it.confidence === 'low' || it.matchReason === 'fallback'
+      ).length,
+    },
+    warnings,
+  };
+}
+
+/**
+ * 使用用户配置的视觉 AI 逐页「看图」识别银行账单（支持 PDF 渲染图 / 银行截图），
+ * 通杀任何复杂排版、扫描件、矢量字体错乱 PDF。
+ */
+export async function extractBankBillFromImagesWithAI(
+  images: Array<{ label: string; dataUrl: string }>,
+  fileName: string,
+  config: VisionAIConfig,
+  existingTransactions: Transaction[],
+  customRules: CategoryRule[],
+  categories: Category[],
+  onProgress?: (msg: string) => void,
+  extraWarnings: string[] = []
+): Promise<ParsedBillResult> {
+  if (!config.apiKey.trim()) {
+    throw new Error('请先在「设置 → AI 识别」中填写 API Key（智谱 glm-4v-flash 免费支持看图）');
+  }
+  const effectiveModel = normalizeModelForProvider(config.presetId, config.endpoint, config.model);
+  if (isTextOnlyModel(config)) {
+    throw new Error(`当前模型 ${effectiveModel} 不支持看图，请切换到 glm-4v-flash / qwen-vl-plus 等视觉模型`);
+  }
+
+  const catHint = categories.map((c) => `${c.id}:${c.name}(${c.type})`).join('、');
+  const allRows: AIBankBillRow[] = [];
+  let detectedBank = '';
+  const seenKey = new Set<string>();
+
+  for (let i = 0; i < images.length; i++) {
+    const img = images[i];
+    onProgress?.(
+      `视觉 AI 正在识读第 ${i + 1}/${images.length} 页（${img.label}）· 已提取 ${allRows.length} 笔...`
+    );
+
+    const response = await postJsonWithTimeoutAndRetry(
+      config.endpoint,
+      {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${config.apiKey.trim()}`,
+      },
+      {
+        model: effectiveModel,
+        temperature: 0.05,
+        messages: [
+          { role: 'system', content: BANK_BILL_AI_SYSTEM_PROMPT },
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'text',
+                text: `这是银行电子流水账单的第 ${i + 1}/${images.length} 页。可选分类：${catHint}\n请完整提取本页所有交易明细并严格返回纯 JSON：`,
+              },
+              {
+                type: 'image_url',
+                image_url: { url: img.dataUrl },
+              },
+            ],
+          },
+        ],
+      },
+      { timeoutMs: 55000, maxRetries: 2 }
+    );
+
+    const respText = await response.text();
+    if (!response.ok) {
+      throw new Error(`视觉 AI 识读失败（${response.status}）：${respText.slice(0, 140)}`);
+    }
+
+    const payload = JSON.parse(respText) as {
+      choices?: Array<{ message?: { content?: string } }>;
+      usage?: { total_tokens?: number };
+    };
+    recordVisionUsage({
+      calls: 1,
+      images: 1,
+      tokens: payload.usage?.total_tokens ?? 1200,
+    });
+
+    const content = payload.choices?.[0]?.message?.content || '';
+    const parsed = parseAIBankBillJson(content);
+    if (!detectedBank && parsed.bankName) detectedBank = parsed.bankName;
+
+    for (const r of parsed.transactions) {
+      const key = `${r.date}|${r.time}|${r.type}|${r.amount.toFixed(2)}|${r.merchant || ''}|${r.summary || ''}`;
+      if (seenKey.has(key)) continue;
+      seenKey.add(key);
+      allRows.push(r);
+    }
+  }
+
+  return buildParsedBankResultFromAIRows(
+    allRows,
+    detectedBank || '银行卡',
+    fileName,
+    `视觉 AI 识别 (${images.length} 页)`,
+    existingTransactions,
+    customRules,
+    categories,
+    extraWarnings
+  );
+}
+
+/**
+ * 使用文本/视觉 AI 直接解析不规则的银行 CSV / Excel 文本内容
+ */
+export async function extractBankBillFromTextWithAI(
+  rawText: string,
+  fileName: string,
+  config: VisionAIConfig,
+  existingTransactions: Transaction[],
+  customRules: CategoryRule[],
+  categories: Category[],
+  onProgress?: (msg: string) => void
+): Promise<ParsedBillResult> {
+  if (!config.apiKey.trim()) {
+    throw new Error('请先在「设置 → AI 识别」中填写 API Key（智谱 glm-4v-flash 免费）');
+  }
+  const effectiveModel = normalizeModelForProvider(config.presetId, config.endpoint, config.model);
+  const catHint = categories.map((c) => `${c.id}:${c.name}(${c.type})`).join('、');
+
+  const lines = rawText.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  const CHUNK_LINES = 55;
+  const totalChunks = Math.max(1, Math.ceil(lines.length / CHUNK_LINES));
+  const headerSample = lines.slice(0, Math.min(8, lines.length)).join('\n');
+
+  const allRows: AIBankBillRow[] = [];
+  let detectedBank = '';
+  const seenKey = new Set<string>();
+
+  for (let c = 0; c < totalChunks; c++) {
+    const chunkLines = lines.slice(c * CHUNK_LINES, (c + 1) * CHUNK_LINES);
+    const chunkText = c === 0 ? chunkLines.join('\n') : `${headerSample}\n---\n${chunkLines.join('\n')}`;
+    onProgress?.(
+      totalChunks > 1
+        ? `AI 正在解析第 ${c + 1}/${totalChunks} 段银行账单文本...`
+        : 'AI 正在智能解析银行账单表格...'
+    );
+
+    const response = await postJsonWithTimeoutAndRetry(
+      config.endpoint,
+      {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${config.apiKey.trim()}`,
+      },
+      {
+        model: effectiveModel,
+        temperature: 0.05,
+        messages: [
+          { role: 'system', content: BANK_BILL_AI_SYSTEM_PROMPT },
+          {
+            role: 'user',
+            content: `以下是银行导出账单的原始文本（第 ${c + 1}/${totalChunks} 段）。可选分类：${catHint}\n\n${chunkText}\n\n请提取全部交易明细并返回纯 JSON：`,
+          },
+        ],
+      },
+      { timeoutMs: 45000, maxRetries: 2 }
+    );
+
+    const respText = await response.text();
+    if (!response.ok) {
+      throw new Error(`AI 解析失败（${response.status}）：${respText.slice(0, 140)}`);
+    }
+
+    const payload = JSON.parse(respText) as {
+      choices?: Array<{ message?: { content?: string } }>;
+      usage?: { total_tokens?: number };
+    };
+    recordVisionUsage({
+      calls: 1,
+      tokens: payload.usage?.total_tokens ?? 900,
+    });
+
+    const content = payload.choices?.[0]?.message?.content || '';
+    const parsed = parseAIBankBillJson(content);
+    if (!detectedBank && parsed.bankName) detectedBank = parsed.bankName;
+
+    for (const r of parsed.transactions) {
+      const key = `${r.date}|${r.time}|${r.type}|${r.amount.toFixed(2)}|${r.merchant || ''}|${r.summary || ''}`;
+      if (seenKey.has(key)) continue;
+      seenKey.add(key);
+      allRows.push(r);
+    }
+  }
+
+  return buildParsedBankResultFromAIRows(
+    allRows,
+    detectedBank || '银行卡',
+    fileName,
+    `AI 文本识别 (${totalChunks} 段)`,
+    existingTransactions,
+    customRules,
+    categories
+  );
 }

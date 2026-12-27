@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Calendar, Check, ChevronDown, ChevronUp, Delete, FileText, Search, X } from 'lucide-react';
 import { BillSource, Category, Transaction, TransactionType } from '../types/ledger';
 import { getCurrentTimeString, getTodayDateString } from '../utils/format';
@@ -9,6 +9,9 @@ interface QuickAddSheetProps {
   open: boolean;
   categories: Category[];
   transactions?: Transaction[];
+  defaultSource?: BillSource;
+  defaultAccountId?: string;
+  defaultBankName?: string;
   onClose: () => void;
   onSave: (tx: Omit<Transaction, 'id'>) => void;
 }
@@ -35,6 +38,9 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
   open,
   categories,
   transactions = [],
+  defaultSource,
+  defaultAccountId,
+  defaultBankName,
   onClose,
   onSave,
 }) => {
@@ -43,9 +49,15 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
   const [expression, setExpression] = useState<string>('0');
   const [note, setNote] = useState<string>('');
   const [date, setDate] = useState<string>(() => getTodayDateString());
-  const [source, setSource] = useState<BillSource>('manual');
+  const [source, setSource] = useState<BillSource>(defaultSource || 'manual');
   const [showAllCats, setShowAllCats] = useState(false);
   const [catQuery, setCatQuery] = useState('');
+
+  useEffect(() => {
+    if (open) {
+      setSource(defaultSource || 'manual');
+    }
+  }, [open, defaultSource]);
 
   // 按历史使用频次置顶常用分类，减少 30+ 分类翻找成本
   const typedCategories = useMemo(() => {
@@ -151,6 +163,11 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
       time,
       timestamp,
       source,
+      accountId:
+        defaultAccountId && (!defaultSource || source === defaultSource)
+          ? defaultAccountId
+          : undefined,
+      bankName: source === 'bank' ? defaultBankName : undefined,
       matchReason: 'manual',
     });
 

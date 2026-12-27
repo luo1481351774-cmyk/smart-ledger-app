@@ -442,3 +442,98 @@ export async function extractRowsFromPdfBuffer(
     await loadingTask.destroy();
   }
 }
+
+/**
+ * 将银行 PDF 的每一页渲染为高清 JPEG 图片（供视觉 AI 直接识读，通杀所有复杂排版、字体编码错乱或扫描件银行 PDF）
+ */
+export async function renderPdfPagesToImages(
+  buffer: ArrayBuffer,
+  options?: {
+    password?: string;
+    maxPages?: number;
+    maxWidth?: number;
+    quality?: number;
+    onPageRendered?: (pageNum: number, totalPages: number) => void;
+  }
+): Promise<{
+  images: Array<{ pageNum: number; dataUrl: string }>;
+  totalPages: number;
+  truncated: boolean;
+}> {
+  const [pdfjsLib, workerModule] = await Promise.all([
+    import('pdfjs-dist'),
+    import('pdfjs-dist/build/pdf.worker.min.mjs?url'),
+  ]);
+
+  if (!workerConfigured) {
+    pdfjsLib.GlobalWorkerOptions.workerSrc = workerModule.default;
+    workerConfigured = true;
+  }
+
+  const data = new Uint8Array(buffer.slice(0));
+  const loadingTask = pdfjsLib.getDocument({
+    data,
+    password: options?.password || undefined,
+  });
+
+  let pdfDoc: Awaited<typeof loadingTask.promise>;
+  try {
+    pdfDoc = await loadingTask.promise;
+  } catch (err) {
+    const anyErr = err as { name?: string; code?: number };
+    if (anyErr?.name === 'PasswordException') {
+      throw new PdfPasswordRequiredError(anyErr.code === 2);
+    }
+    throw err;
+  }
+
+  const maxPages = options?.maxPages ?? 12;
+  const maxWidth = options?.maxWidth ?? 1440;
+  const quality = options?.quality ?? 0.86;
+  const totalPages = pdfDoc.numPages;
+  const pagesToRender = Math.min(totalPages, maxPages);
+  const images: Array<{ pageNum: number; dataUrl: string }> = [];
+
+  try {
+    for (let pageNum = 1; pageNum <= pagesToRender; pageNum++) {
+      options?.onPageRendered?.(pageNum, pagesToRender);
+      const page = await pdfDoc.getPage(pageNum);
+      const baseViewport = page.getViewport({ scale: 1 });
+      const scale = Math.min(2.2, Math.max(1.2, maxWidth / Math.max(1, baseViewport.width)));
+      const viewport = page.getViewport({ scale });
+
+      const canvas = document.createElement('canvas');
+      try {
+        canvas.width = Math.max(1, Math.round(viewport.width));
+        canvas.height = Math.max(1, Math.round(viewport.height));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) throw new Error('画布初始化失败');
+
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        await page.render({
+          canvasContext: ctx,
+          canvas,
+          viewport,
+        }).promise;
+
+        images.push({
+          pageNum,
+          dataUrl: canvas.toDataURL('image/jpeg', quality),
+        });
+      } finally {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+    }
+
+    return {
+      images,
+      totalPages,
+      truncated: totalPages > maxPages,
+    };
+  } finally {
+    await loadingTask.destroy();
+  }
+}

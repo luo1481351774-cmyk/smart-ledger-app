@@ -1,19 +1,19 @@
 import React from 'react';
-import { FileUp, PieChart, Plus, ReceiptText, Settings } from 'lucide-react';
+import { PieChart, Plus, ReceiptText, Settings, Wallet } from 'lucide-react';
 import { TabKey } from '../types/ledger';
 
 interface BottomNavProps {
   activeTab: TabKey;
   onSelectTab: (tab: TabKey) => void;
   onOpenQuickAdd: () => void;
-  highlightImport?: boolean;
+  highlightWallet?: boolean;
 }
 
 export const BottomNav: React.FC<BottomNavProps> = ({
   activeTab,
   onSelectTab,
   onOpenQuickAdd,
-  highlightImport = false,
+  highlightWallet = false,
 }) => {
   const navBtn = (tab: TabKey, label: string, Icon: React.ComponentType<{ className?: string }>, badge?: boolean) => {
     const active = activeTab === tab;
@@ -57,7 +57,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
           </button>
         </div>
 
-        {navBtn('import', '导入', FileUp, highlightImport)}
+        {navBtn('wallet', '钱包', Wallet, highlightWallet)}
         {navBtn('manage', '设置', Settings)}
       </div>
     </nav>

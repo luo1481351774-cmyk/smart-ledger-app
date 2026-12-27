@@ -244,8 +244,8 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
             </div>
           )}
 
-          {/* 当此笔账单属于待确认/缺少商品明细时，提供 AI 文本识别 + 视觉截图/录屏识别 */}
-          {isPendingReviewBill(transaction) && (onOpenOrderEnrich || onAIClassifySingle) && (
+          {/* 待确认账单：高亮双按钮卡片；普通账单：常驻极简「上传截图/录屏」入口 */}
+          {isPendingReviewBill(transaction) && (onOpenOrderEnrich || onAIClassifySingle) ? (
             <div className="rounded-2xl bg-violet-500/10 dark:bg-violet-500/15 border border-violet-500/25 p-3 space-y-2">
               <div className="flex items-start gap-2 min-w-0">
                 <Sparkles className="w-4 h-4 text-violet-600 dark:text-violet-400 shrink-0 mt-0.5" />
@@ -297,7 +297,27 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
                 )}
               </div>
             </div>
-          )}
+          ) : onOpenOrderEnrich ? (
+            <div className="rounded-2xl bg-violet-500/[0.07] dark:bg-violet-500/[0.12] border border-violet-500/20 px-3 py-2 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Camera className="w-4 h-4 text-violet-600 dark:text-violet-400 shrink-0" />
+                <span className="text-[11px] font-medium text-slate-700 dark:text-slate-200 truncate">
+                  上传订单截图 / 录屏，视觉 AI 补全商品与分类
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const id = transaction.id;
+                  onClose();
+                  onOpenOrderEnrich(id);
+                }}
+                className="px-2.5 h-7 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-[11px] font-semibold shrink-0 active:scale-95 transition-transform cursor-pointer"
+              >
+                上传截图
+              </button>
+            </div>
+          ) : null}
 
           {/* 消费分类选择器（常用置顶 + 快捷搜索 + 折叠展开） */}
           <div className="space-y-2">

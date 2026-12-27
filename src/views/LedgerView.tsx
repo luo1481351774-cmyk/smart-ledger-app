@@ -217,15 +217,26 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={onToggleTheme}
-            className="w-7 h-7 rounded-xl bg-slate-100/90 dark:bg-white/[0.07] text-slate-600 dark:text-slate-300 flex items-center justify-center cursor-pointer"
-            aria-label="切换深浅色主题"
-            title="切换深浅色主题"
-          >
-            {isDark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={onGoImport}
+              className="h-7 px-2.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-950 text-[11px] font-semibold inline-flex items-center gap-1 active:scale-95 transition-transform cursor-pointer"
+              aria-label="导入账单"
+            >
+              <FileUp className="w-3 h-3" />
+              <span>导入</span>
+            </button>
+            <button
+              type="button"
+              onClick={onToggleTheme}
+              className="w-7 h-7 rounded-xl bg-slate-100/90 dark:bg-white/[0.07] text-slate-600 dark:text-slate-300 flex items-center justify-center cursor-pointer"
+              aria-label="切换深浅色主题"
+              title="切换深浅色主题"
+            >
+              {isDark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+            </button>
+          </div>
         </div>
 
         <div className="flex items-end justify-between gap-3">

@@ -5,12 +5,23 @@ export interface ReleaseNoteEntry {
   highlights: string[];
 }
 
-export const APP_VERSION = '1.5.10';
+export const APP_VERSION = '1.6.0';
 
 /** 云端版本公告牌地址（安卓 APK 启动时自动检测此地址，发现新版即弹窗一键下载覆盖升级） */
 export const REMOTE_VERSION_URL = 'https://qingzhang-share.pages.dev/version.json';
 
 export const RELEASE_NOTES: ReleaseNoteEntry[] = [
+  {
+    version: '1.6.0',
+    date: '2026-12-27',
+    title: '轻账 v1.6.0 新增 Apple Wallet 实体卡包与资产计算',
+    highlights: [
+      '全新「钱包」页面：Apple Wallet 60fps 实体银行卡叠卡动效（每张卡一触即切 + 左右滑切）、净资产/总资产/负债实时汇总与一键隐私遮罩',
+      '支持真实银行卡卡面自定义：1.586:1 标准银行卡比例，内置 19 个国内常见银行/钱包快捷预设与 12 款品牌渐变卡面，支持上传真实卡面图本地离线保存且零重叠遮挡',
+      '资产余额智能联动：支持校准余额、账户互转（不计消费）、按卡记账，以及导入银行流水时自动提取最新「余额」列同步到对应银行卡',
+      '底部导航升级为「账单 / 统计 / + / 钱包 / 设置」，账单首页与钱包页右上角均提供一键「导入」入口；任意账单详情页常驻「上传截图」视觉 AI 补全入口',
+    ],
+  },
   {
     version: '1.5.10',
     date: '2026-12-26',

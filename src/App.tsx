@@ -11,7 +11,7 @@ import { QuickAddSheet } from './components/QuickAddSheet';
 import { TransactionDetailSheet } from './components/TransactionDetailSheet';
 import { UpdateNoticeModal } from './components/UpdateNoticeModal';
 import { useLedgerStore } from './hooks/useLedgerStore';
-import { TabKey, Transaction } from './types/ledger';
+import { BillSource, TabKey, Transaction, WalletAccount } from './types/ledger';
 import { getCurrentMonthString } from './utils/format';
 import {
   registerAndroidBackButton,
@@ -20,11 +20,15 @@ import {
 } from './utils/nativeBridge';
 import { isPendingReviewBill, isUnclearBill } from './utils/orderMatcher';
 import { classifyBillsWithAI } from './utils/visionOrderExtractor';
+import { getAccountDefaultSource } from './utils/walletEngine';
 import { LedgerView } from './views/LedgerView';
 
 // 非首屏视图按需分包懒加载，显著压缩首屏 JS 体积与冷启动耗时
 const StatsView = lazy(() =>
   import('./views/StatsView').then((m) => ({ default: m.StatsView }))
+);
+const WalletView = lazy(() =>
+  import('./views/WalletView').then((m) => ({ default: m.WalletView }))
 );
 const ImportView = lazy(() =>
   import('./views/ImportView').then((m) => ({ default: m.ImportView }))
@@ -50,6 +54,11 @@ export function App() {
   const [selectedMonth, setSelectedMonth] = useState<string>(() => getCurrentMonthString());
   const [categoryFilter, setCategoryFilter] = useState<string | null>(null);
   const [quickAddOpen, setQuickAddOpen] = useState(false);
+  const [quickAddPreset, setQuickAddPreset] = useState<{
+    source: BillSource;
+    accountId: string;
+    bankName?: string;
+  } | null>(null);
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
   const [enrichOpen, setEnrichOpen] = useState(false);
   const [enrichMounted, setEnrichMounted] = useState(false);
@@ -356,6 +365,31 @@ export function App() {
               />
             )}
 
+            {activeTab === 'wallet' && (
+              <WalletView
+                accounts={store.walletAccounts}
+                transactions={store.transactions}
+                selectedMonth={selectedMonth}
+                privacyHidden={store.walletPrivacyHidden}
+                onTogglePrivacy={store.toggleWalletPrivacy}
+                onAddAccount={store.addWalletAccount}
+                onUpdateAccount={store.updateWalletAccount}
+                onDeleteAccount={store.deleteWalletAccount}
+                onCalibrateBalance={store.calibrateWalletBalance}
+                onTransfer={store.transferBetweenAccounts}
+                onQuickAddForAccount={(account: WalletAccount) => {
+                  setQuickAddPreset({
+                    source: getAccountDefaultSource(account.kind),
+                    accountId: account.id,
+                    bankName: account.bankName,
+                  });
+                  setQuickAddOpen(true);
+                }}
+                onGoImport={() => setActiveTab('import')}
+                onNotify={showToast}
+              />
+            )}
+
             {importMounted && (
               <div className={activeTab === 'import' ? '' : 'hidden'}>
                 <ImportView
@@ -366,15 +400,22 @@ export function App() {
                   visionConfig={store.visionConfig}
                   onConfirmImport={(items, meta, openEnrichAfter) => {
                     store.importTransactions(items, meta);
+                    const syncedBankName = meta.latestBankBalance
+                      ? store.syncBankBalanceToWallet(meta.latestBankBalance)
+                      : null;
                     triggerHaptic('success');
                     if (items.length > 0) {
                       setSelectedMonth(items[0].date.slice(0, 7));
                     }
                     setCategoryFilter(null);
+                    const balHint =
+                      syncedBankName && meta.latestBankBalance
+                        ? `，已同步「${syncedBankName}」余额 ¥${meta.latestBankBalance.balance.toFixed(2)}`
+                        : '';
                     if (openEnrichAfter) {
                       setActiveTab('ledger');
                       openOrderEnrich();
-                      showToast(`已导入 ${items.length} 笔，请上传截图或录屏由视觉 AI 补全`);
+                      showToast(`已导入 ${items.length} 笔${balHint}，请上传截图或录屏由视觉 AI 补全`);
                       return;
                     }
                     const offsetCount = meta.existingRefundOffsets?.length || 0;
@@ -383,7 +424,7 @@ export function App() {
                     if (missingCount > 0) {
                       setActiveTab('ledger');
                       showToast(
-                        `已导入 ${items.length} 笔（含 ${missingCount} 笔缺明细，可点上方上传截图 AI 识别）`
+                        `已导入 ${items.length} 笔${balHint}（含 ${missingCount} 笔缺明细，可点上方上传截图 AI 识别）`
                       );
                     } else {
                       setActiveTab('stats');
@@ -391,7 +432,7 @@ export function App() {
                         refundedInBatch + offsetCount > 0
                           ? `，自动冲抵 ${refundedInBatch + offsetCount} 笔退款为支出 ¥0`
                           : '';
-                      showToast(`成功导入 ${items.length} 笔账单${refundHint}`);
+                      showToast(`成功导入 ${items.length} 笔账单${refundHint}${balHint}`);
                     }
                   }}
                   onSaveRule={(kw, catId, type) => {
@@ -479,8 +520,10 @@ export function App() {
         <BottomNav
           activeTab={activeTab}
           onSelectTab={setActiveTab}
-          onOpenQuickAdd={() => setQuickAddOpen(true)}
-          highlightImport={store.transactions.length === 0}
+          onOpenQuickAdd={() => {
+            setQuickAddPreset(null);
+            setQuickAddOpen(true);
+          }}
         />
 
         {/* 快速记账弹窗 */}
@@ -488,7 +531,13 @@ export function App() {
           open={quickAddOpen}
           categories={store.categories}
           transactions={store.transactions}
-          onClose={() => setQuickAddOpen(false)}
+          defaultSource={quickAddPreset?.source}
+          defaultAccountId={quickAddPreset?.accountId}
+          defaultBankName={quickAddPreset?.bankName}
+          onClose={() => {
+            setQuickAddOpen(false);
+            setQuickAddPreset(null);
+          }}
           onSave={(tx) => {
             store.addTransaction(tx);
             setSelectedMonth(tx.date.slice(0, 7));

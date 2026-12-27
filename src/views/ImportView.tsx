@@ -18,6 +18,7 @@ import {
 import { CategoryIcon } from '../components/CategoryIcon';
 import { SAMPLE_ALIPAY_CSV, SAMPLE_BANK_CSV, SAMPLE_WECHAT_CSV } from '../data/sampleBills';
 import {
+  BankLatestBalance,
   Category,
   CategoryRule,
   ExistingRefundOffset,
@@ -52,6 +53,7 @@ interface ImportViewProps {
       fileName: string;
       skippedCount: number;
       existingRefundOffsets?: ExistingRefundOffset[];
+      latestBankBalance?: BankLatestBalance;
     },
     openEnrichAfter?: boolean
   ) => void;
@@ -488,6 +490,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
         fileName: preview.fileName,
         skippedCount: preview.items.length - toImport.length,
         existingRefundOffsets: preview.matchedExistingRefunds,
+        latestBankBalance: preview.latestBankBalance,
       },
       openEnrichAfter
     );

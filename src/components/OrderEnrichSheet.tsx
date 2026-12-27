@@ -112,7 +112,9 @@ export const OrderEnrichSheet: React.FC<OrderEnrichSheetProps> = ({
   );
 
   const unclearBills = useMemo(() => {
-    const list = transactions.filter((t) => isPendingReviewBill(t));
+    const list = transactions.filter(
+      (t) => isPendingReviewBill(t) || (focusTransactionId && t.id === focusTransactionId)
+    );
     list.sort((a, b) => {
       if (focusTransactionId) {
         if (a.id === focusTransactionId) return -1;
