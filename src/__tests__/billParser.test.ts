@@ -1342,4 +1342,99 @@ describe('WeChat Pay & Alipay Bill Parser + Auto-Categorizer', () => {
     expect(summary.varieties.find((v) => v.id === 'canteen')?.count).toBe(1);
     expect(summary.varieties.find((v) => v.id === 'other_food')).toBeUndefined();
   });
+
+  it('updates wallet balances immediately on uncalibrated cards, manual add/import with walletSyncAt, and prevents double-count after re-calibration', () => {
+    const tHistorical = new Date(2026, 11, 27, 22, 58).getTime();
+    const tCalibrate1 = new Date(2026, 11, 28, 23, 0, 0).getTime();
+    const tManualImport = new Date(2026, 11, 28, 23, 5, 0).getTime();
+    const tCalibrate2 = new Date(2026, 11, 28, 23, 10, 0).getTime();
+
+    const accounts: WalletAccount[] = [
+      {
+        id: 'acc_wechat',
+        name: '微信',
+        kind: 'wechat',
+        themeId: 'wechat',
+        baseBalance: 1000,
+        balanceUpdatedAt: tCalibrate1,
+        includeInTotal: true,
+        order: 0,
+        createdAt: '2026-12-01T00:00:00Z',
+      },
+      {
+        id: 'acc_alipay',
+        name: '支付宝',
+        kind: 'alipay',
+        themeId: 'alipay',
+        baseBalance: 0,
+        balanceUpdatedAt: 0, // 从未校准过的默认卡片
+        includeInTotal: true,
+        order: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+      },
+    ];
+
+    const txs: Transaction[] = [
+      // 校准前已存在的历史微信消费（不应重复扣减）
+      {
+        id: 'w_old',
+        type: 'expense',
+        amount: 50,
+        categoryId: 'food',
+        title: '旧外卖',
+        date: '2026-12-27',
+        time: '12:00',
+        timestamp: tHistorical,
+        source: 'wechat',
+      },
+      // 校准后手动导入/补记的微信账单（账单发生时间早于校准点，但 walletSyncAt 晚于校准点 -> 必须立即扣减！）
+      {
+        id: 'w_imported_now',
+        type: 'expense',
+        amount: 11.5,
+        categoryId: 'food',
+        title: '7-Eleven 外卖',
+        date: '2026-12-27',
+        time: '22:58',
+        timestamp: tHistorical,
+        walletSyncAt: tManualImport,
+        source: 'wechat',
+      },
+      // 未校准的支付宝卡片导入了一笔收入和一笔支出 -> 必须实时反映净余额，不再卡在 0
+      {
+        id: 'a_inc',
+        type: 'income',
+        amount: 200,
+        categoryId: 'red_packet',
+        title: '红包',
+        date: '2026-12-28',
+        time: '10:00',
+        timestamp: tHistorical,
+        source: 'alipay',
+      },
+      {
+        id: 'a_exp',
+        type: 'expense',
+        amount: 35,
+        categoryId: 'food',
+        title: '午饭',
+        date: '2026-12-28',
+        time: '12:00',
+        timestamp: tHistorical,
+        source: 'alipay',
+      },
+    ];
+
+    const snap1 = computeWalletSnapshot(accounts, txs, '2026-12');
+    expect(snap1.byAccountId.get('acc_wechat')?.currentBalance).toBe(988.5); // 1000 - 11.5
+    expect(snap1.byAccountId.get('acc_alipay')?.currentBalance).toBe(165); // 200 - 35
+
+    // 重新校准微信余额后，此前已同步的 w_imported_now 不应被二次扣减
+    const recalibrated: WalletAccount[] = [
+      { ...accounts[0], baseBalance: 988.5, balanceUpdatedAt: tCalibrate2 },
+      accounts[1],
+    ];
+    const snap2 = computeWalletSnapshot(recalibrated, txs, '2026-12');
+    expect(snap2.byAccountId.get('acc_wechat')?.currentBalance).toBe(988.5);
+  });
 });

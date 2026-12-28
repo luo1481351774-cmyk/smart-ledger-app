@@ -27,6 +27,7 @@ import {
   ParsedBillResult,
   Transaction,
   TransactionType,
+  WalletAccount,
 } from '../types/ledger';
 import { parseBillFile, parseBillText } from '../utils/billParser';
 import { PdfPasswordRequiredError } from '../utils/pdfErrors';
@@ -38,12 +39,14 @@ import {
 import { formatCompactNumber } from '../utils/format';
 import { isUnclearBill } from '../utils/orderMatcher';
 import { VisionAIConfig, classifyBillsWithAI } from '../utils/visionOrderExtractor';
+import { getAccountDefaultSource, getWalletTheme } from '../utils/walletEngine';
 
 interface ImportViewProps {
   transactions: Transaction[];
   categories: Category[];
   customRules: CategoryRule[];
   importHistory: ImportHistoryEntry[];
+  walletAccounts?: WalletAccount[];
   visionConfig: VisionAIConfig;
   onConfirmImport: (
     items: Transaction[],
@@ -54,6 +57,8 @@ interface ImportViewProps {
       skippedCount: number;
       existingRefundOffsets?: ExistingRefundOffset[];
       latestBankBalance?: BankLatestBalance;
+      syncWalletBalance?: boolean;
+      targetAccountId?: string;
     },
     openEnrichAfter?: boolean
   ) => void;
@@ -73,6 +78,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
   categories,
   customRules,
   importHistory,
+  walletAccounts = [],
   visionConfig,
   onConfirmImport,
   onSaveRule,
@@ -106,6 +112,21 @@ export const ImportView: React.FC<ImportViewProps> = ({
     'selected' | 'review' | 'excluded' | 'all'
   >('selected');
   const [previewLimit, setPreviewLimit] = useState<number>(60);
+  const [syncWalletOnImport, setSyncWalletOnImport] = useState<boolean>(true);
+  const [batchAccountId, setBatchAccountId] = useState<string>('');
+  const sortedWalletAccounts = useMemo(
+    () => [...walletAccounts].sort((a, b) => a.order - b.order),
+    [walletAccounts]
+  );
+  const walletAccountMap = useMemo(
+    () => new Map(sortedWalletAccounts.map((a) => [a.id, a])),
+    [sortedWalletAccounts]
+  );
+
+  // 每次解析出新账单预览时重置批量支付方式为「自动按账单渠道」
+  useEffect(() => {
+    setBatchAccountId('');
+  }, [preview?.fileName]);
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
   const [rememberRuleOnEdit, setRememberRuleOnEdit] = useState<boolean>(true);
   const [ruleKeywordDraft, setRuleKeywordDraft] = useState<string>('');
@@ -467,8 +488,34 @@ export const ImportView: React.FC<ImportViewProps> = ({
     await runAIClassifyItems(candidates);
   };
 
+  const handleItemAccountChange = (itemId: string, accountId: string) => {
+    setPreview((prev) => {
+      if (!prev) return prev;
+      const acc = walletAccountMap.get(accountId);
+      return {
+        ...prev,
+        items: prev.items.map((it) => {
+          if (it.id !== itemId) return it;
+          if (!acc) return { ...it, accountId: undefined };
+          return {
+            ...it,
+            accountId: acc.id,
+            source: getAccountDefaultSource(acc.kind),
+            bankName:
+              acc.kind === 'bank' || acc.kind === 'credit'
+                ? acc.bankName || acc.name
+                : undefined,
+          };
+        }),
+      };
+    });
+  };
+
   const handleConfirm = (openEnrichAfter = false) => {
     if (!preview || !previewSummary) return;
+    const batchAcc = batchAccountId ? walletAccountMap.get(batchAccountId) : undefined;
+    const syncStamp =
+      syncWalletOnImport && !preview.latestBankBalance ? Date.now() : undefined;
     const toImport: Transaction[] = previewSummary.selectedItems.map(
       ({
         selected: _s,
@@ -482,7 +529,22 @@ export const ImportView: React.FC<ImportViewProps> = ({
         rawFlow: _rf,
         confidence: _c,
         ...tx
-      }) => tx
+      }) => {
+        let nextTx: Transaction = tx;
+        // 若用户在底部选择了统一「支付方式」且该条未单独指定过卡片，则应用所选钱包账户
+        if (batchAcc && !nextTx.accountId) {
+          nextTx = {
+            ...nextTx,
+            accountId: batchAcc.id,
+            source: getAccountDefaultSource(batchAcc.kind),
+            bankName:
+              batchAcc.kind === 'bank' || batchAcc.kind === 'credit'
+                ? batchAcc.bankName || batchAcc.name
+                : undefined,
+          };
+        }
+        return syncStamp ? { ...nextTx, walletSyncAt: syncStamp } : nextTx;
+      }
     );
 
     const hasExistingOffsets = Boolean(preview.matchedExistingRefunds?.length);
@@ -500,11 +562,16 @@ export const ImportView: React.FC<ImportViewProps> = ({
             : preview.platform === 'alipay'
             ? 'alipay'
             : 'bank',
-        bankName: preview.bankName,
+        bankName:
+          batchAcc && (batchAcc.kind === 'bank' || batchAcc.kind === 'credit')
+            ? batchAcc.bankName || batchAcc.name
+            : preview.bankName,
         fileName: preview.fileName,
         skippedCount: preview.items.length - toImport.length,
         existingRefundOffsets: preview.matchedExistingRefunds,
-        latestBankBalance: preview.latestBankBalance,
+        latestBankBalance: syncWalletOnImport ? preview.latestBankBalance : undefined,
+        syncWalletBalance: syncWalletOnImport,
+        targetAccountId: batchAcc?.id,
       },
       openEnrichAfter
     );
@@ -833,6 +900,12 @@ export const ImportView: React.FC<ImportViewProps> = ({
                             {item.matchedKeyword ? `·${item.matchedKeyword}` : ''}
                           </span>
 
+                          {item.accountId && walletAccountMap.get(item.accountId) && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 font-semibold">
+                              {walletAccountMap.get(item.accountId)!.name}
+                            </span>
+                          )}
+
                           {item.isDuplicate && (
                             <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-rose-500/12 text-rose-600 dark:text-rose-400 font-semibold">
                               已导入重复
@@ -865,6 +938,44 @@ export const ImportView: React.FC<ImportViewProps> = ({
                   {/* 内联分类快选与记忆规则面板 */}
                   {isEditing && (
                     <div className="mt-3 pt-3 border-t border-slate-100 dark:border-white/[0.06] space-y-2.5 animate-fade-in">
+                      {sortedWalletAccounts.length > 0 && (
+                        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                          <span className="text-[10px] text-slate-400 shrink-0">支付方式</span>
+                          <button
+                            type="button"
+                            onClick={() => handleItemAccountChange(item.id, '')}
+                            className={`px-2 py-0.5 rounded-lg text-[10px] font-medium shrink-0 cursor-pointer ${
+                              !item.accountId
+                                ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-950'
+                                : 'bg-slate-100 dark:bg-white/[0.06] text-slate-500 dark:text-slate-300'
+                            }`}
+                          >
+                            跟随批量/自动
+                          </button>
+                          {sortedWalletAccounts.map((acc) => {
+                            const active = item.accountId === acc.id;
+                            const theme = getWalletTheme(acc.themeId);
+                            return (
+                              <button
+                                key={acc.id}
+                                type="button"
+                                onClick={() => handleItemAccountChange(item.id, acc.id)}
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-medium shrink-0 cursor-pointer ${
+                                  active
+                                    ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-950'
+                                    : 'bg-slate-100 dark:bg-white/[0.06] text-slate-600 dark:text-slate-300'
+                                }`}
+                              >
+                                <span
+                                  className="w-1.5 h-1.5 rounded-full shrink-0"
+                                  style={{ backgroundColor: theme.edgeColor }}
+                                />
+                                <span>{acc.name}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
                       <div className="flex items-center justify-between gap-2 bg-indigo-50/80 dark:bg-indigo-500/10 rounded-xl px-2.5 py-2">
                         <label className="flex items-center gap-1.5 text-[11px] font-semibold text-indigo-900 dark:text-indigo-200 shrink-0 cursor-pointer">
                           <input
@@ -926,27 +1037,78 @@ export const ImportView: React.FC<ImportViewProps> = ({
         </div>
 
         {/* 底部吸底确认导入条 */}
-        <div className="sticky bottom-2 z-10 bg-slate-900 dark:bg-[#1E2433] dark:border dark:border-white/[0.12] text-white rounded-2xl p-3 shadow-xl flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <div className="text-xs font-bold tabular-nums">
-              已选 {previewSummary.selectedItems.length} 笔账单
+        <div className="sticky bottom-2 z-10 bg-slate-900 dark:bg-[#1E2433] dark:border dark:border-white/[0.12] text-white rounded-2xl p-3 shadow-xl space-y-2">
+          {sortedWalletAccounts.length > 0 && (
+            <div className="flex items-center justify-between gap-2 text-[11px] border-b border-white/10 pb-2">
+              <span className="opacity-80 shrink-0">支付方式</span>
+              <select
+                value={batchAccountId}
+                onChange={(e) => setBatchAccountId(e.target.value)}
+                className="flex-1 max-w-[220px] bg-white/10 border border-white/15 rounded-lg px-2 py-1 text-[11px] font-medium text-white focus:outline-none cursor-pointer"
+              >
+                <option value="" className="bg-slate-900 text-white">
+                  自动按账单渠道识别（默认）
+                </option>
+                {sortedWalletAccounts.map((acc) => (
+                  <option key={acc.id} value={acc.id} className="bg-slate-900 text-white">
+                    全部记入：{acc.name}
+                  </option>
+                ))}
+              </select>
             </div>
-            <div className="text-[11px] opacity-75 tabular-nums truncate">
-              支出 ¥{formatCompactNumber(previewSummary.totalExpense)}
-              {previewSummary.totalIncome > 0
-                ? ` · 收入 ¥${formatCompactNumber(previewSummary.totalIncome)}`
-                : ''}
-            </div>
-          </div>
+          )}
 
-          <button
-            type="button"
-            onClick={() => handleConfirm(false)}
-            className="px-4 h-10 rounded-xl bg-emerald-500 text-white font-semibold text-xs flex items-center gap-1.5 shrink-0 active:scale-95 transition-transform cursor-pointer"
-          >
-            <CheckCircle2 className="w-4 h-4" />
-            <span>确认导入</span>
-          </button>
+          <label className="flex items-center justify-between gap-2 text-[11px] cursor-pointer select-none border-b border-white/10 pb-2">
+            <span className="flex items-center gap-2 min-w-0">
+              <input
+                type="checkbox"
+                checked={syncWalletOnImport}
+                onChange={(e) => setSyncWalletOnImport(e.target.checked)}
+                className="w-3.5 h-3.5 rounded accent-emerald-400 shrink-0"
+              />
+              <span className="truncate opacity-90">
+                {preview.latestBankBalance
+                  ? `同步更新「${
+                      (batchAccountId && walletAccountMap.get(batchAccountId)?.name) ||
+                      preview.latestBankBalance.bankName
+                    }」余额至 ¥${formatCompactNumber(preview.latestBankBalance.balance)}`
+                  : batchAccountId && walletAccountMap.get(batchAccountId)
+                  ? `同步增减「${walletAccountMap.get(batchAccountId)!.name}」余额`
+                  : '同步增减对应钱包卡片余额'}
+              </span>
+            </span>
+            {!preview.latestBankBalance && syncWalletOnImport && (
+              <span className="text-[10px] font-semibold tabular-nums text-emerald-300 shrink-0">
+                {previewSummary.totalIncome - previewSummary.totalExpense >= 0 ? '+' : '-'}¥
+                {formatCompactNumber(
+                  Math.abs(previewSummary.totalIncome - previewSummary.totalExpense)
+                )}
+              </span>
+            )}
+          </label>
+
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-xs font-bold tabular-nums">
+                已选 {previewSummary.selectedItems.length} 笔账单
+              </div>
+              <div className="text-[11px] opacity-75 tabular-nums truncate">
+                支出 ¥{formatCompactNumber(previewSummary.totalExpense)}
+                {previewSummary.totalIncome > 0
+                  ? ` · 收入 ¥${formatCompactNumber(previewSummary.totalIncome)}`
+                  : ''}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => handleConfirm(false)}
+              className="px-4 h-10 rounded-xl bg-emerald-500 text-white font-semibold text-xs flex items-center gap-1.5 shrink-0 active:scale-95 transition-transform cursor-pointer"
+            >
+              <CheckCircle2 className="w-4 h-4" />
+              <span>确认导入</span>
+            </button>
+          </div>
         </div>
 
         {/* 本地无法识别时：授权调用 AI 确认弹窗 */}

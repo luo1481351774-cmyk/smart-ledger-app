@@ -23,7 +23,7 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $apkSrc = Join-Path $projectRoot 'android\app\build\outputs\apk\release\app-release.apk'
 $releaseDir = Join-Path $projectRoot 'release'
 New-Item -ItemType Directory -Path $releaseDir -Force | Out-Null
-$apkDst = Join-Path $releaseDir 'smart-ledger-v1.6.3.apk'
+$apkDst = Join-Path $releaseDir 'smart-ledger-v1.6.4.apk'
 Copy-Item $apkSrc $apkDst -Force
 
 $sizeMB = [math]::Round((Get-Item $apkDst).Length / 1MB, 2)

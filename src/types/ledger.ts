@@ -124,6 +124,8 @@ export interface Transaction {
   date: string; // YYYY-MM-DD
   time: string; // HH:mm
   timestamp: number;
+  /** 记账或手动导入时触发钱包余额实时联动的时间戳（确保校准后补记/导入立即可见余额变化，且下次校准不重复扣减） */
+  walletSyncAt?: number;
   source: BillSource;
   /** 绑定的钱包账户 ID（手动选卡记账时写入，导入账单按渠道/银行名自动匹配） */
   accountId?: string;

@@ -5,12 +5,23 @@ export interface ReleaseNoteEntry {
   highlights: string[];
 }
 
-export const APP_VERSION = '1.6.3';
+export const APP_VERSION = '1.6.4';
 
 /** 云端版本公告牌地址（安卓 APK 启动时自动检测此地址，发现新版即弹窗一键下载覆盖升级） */
 export const REMOTE_VERSION_URL = 'https://qingzhang-share.pages.dev/version.json';
 
 export const RELEASE_NOTES: ReleaseNoteEntry[] = [
+  {
+    version: '1.6.4',
+    date: '2026-12-28',
+    title: '轻账 v1.6.4 钱包余额实时联动修复与全入口支付方式选择',
+    highlights: [
+      '彻底修复手动导入账单或记一笔后钱包金额不更新的问题：未校准默认卡片与初始余额为 0 的新建卡片实时联动增减余额；校准后无论补记、识图填单还是导入账单均立刻同步更新对应卡片余额，且下次校准绝不重复扣减',
+      '全站所有记账/导入入口升级为真实「支付方式（钱包账户）」选择：底部「+」记一笔与截图识图填单直接展示全部钱包卡片（微信、支付宝、各银行卡/信用卡、现金），不再默认误入「手动」',
+      '账单文件导入预览页新增底部批量支付方式选择、单条明细独立修改支付方式，以及默认勾选的「同步增减对应钱包卡片余额 / 强制同步银行最新余额」开关',
+      '点击任意历史账单的「账单详情与分类」同样支持一键切换支付方式/扣款卡片，保存后钱包余额实时同步刷新',
+    ],
+  },
   {
     version: '1.6.3',
     date: '2026-12-28',

@@ -18,9 +18,14 @@ import {
   CategoryRule,
   Transaction,
   TransactionType,
+  WalletAccount,
 } from '../types/ledger';
 import { getCurrentTimeString, getTodayDateString } from '../utils/format';
 import { triggerHaptic } from '../utils/nativeBridge';
+import {
+  getAccountDefaultSource,
+  getWalletTheme,
+} from '../utils/walletEngine';
 import {
   QuickAddVisionBill,
   VisionAIConfig,
@@ -31,6 +36,7 @@ import { CategoryIcon } from './CategoryIcon';
 interface QuickAddSheetProps {
   open: boolean;
   categories: Category[];
+  walletAccounts?: WalletAccount[];
   transactions?: Transaction[];
   customRules?: CategoryRule[];
   visionConfig?: VisionAIConfig;
@@ -68,6 +74,7 @@ function evaluateExpression(expr: string): number {
 export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
   open,
   categories,
+  walletAccounts = [],
   transactions = [],
   customRules = [],
   visionConfig,
@@ -84,12 +91,51 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
   onNotify,
 }) => {
   const screenshotInputRef = useRef<HTMLInputElement>(null);
+  const sortedAccounts = useMemo(
+    () => [...walletAccounts].sort((a, b) => a.order - b.order),
+    [walletAccounts]
+  );
+
+  const resolveAccountId = (
+    prefAccId?: string,
+    prefSource?: BillSource,
+    prefBank?: string
+  ): string => {
+    if (prefAccId && sortedAccounts.some((a) => a.id === prefAccId)) return prefAccId;
+    if (prefSource === 'wechat') {
+      return sortedAccounts.find((a) => a.kind === 'wechat')?.id || '';
+    }
+    if (prefSource === 'alipay') {
+      return sortedAccounts.find((a) => a.kind === 'alipay')?.id || '';
+    }
+    if (prefSource === 'bank') {
+      if (prefBank) {
+        const matched = sortedAccounts.find(
+          (a) =>
+            (a.kind === 'bank' || a.kind === 'credit') &&
+            ((a.bankName && (a.bankName.includes(prefBank) || prefBank.includes(a.bankName))) ||
+              a.name.includes(prefBank))
+        );
+        if (matched) return matched.id;
+      }
+      return sortedAccounts.find((a) => a.kind === 'bank' || a.kind === 'credit')?.id || '';
+    }
+    if (prefSource === 'manual') {
+      return sortedAccounts.find((a) => a.kind === 'cash')?.id || '';
+    }
+    return sortedAccounts.find((a) => a.kind === 'wechat')?.id || sortedAccounts[0]?.id || '';
+  };
+
   const [type, setType] = useState<TransactionType>('expense');
   const [selectedCatId, setSelectedCatId] = useState<string>('food');
   const [expression, setExpression] = useState<string>('0');
   const [note, setNote] = useState<string>('');
   const [date, setDate] = useState<string>(() => getTodayDateString());
-  const [source, setSource] = useState<BillSource>(defaultSource || 'manual');
+  const [source, setSource] = useState<BillSource>(defaultSource || 'wechat');
+  const [selectedAccountId, setSelectedAccountId] = useState<string>(() =>
+    resolveAccountId(defaultAccountId, defaultSource, defaultBankName)
+  );
+  const [userPickedAccount, setUserPickedAccount] = useState<boolean>(false);
   const [recognizedBankName, setRecognizedBankName] = useState<string | undefined>(undefined);
   const [recognizedTime, setRecognizedTime] = useState<string | undefined>(undefined);
   const [showAllCats, setShowAllCats] = useState(false);
@@ -101,16 +147,37 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
   const [scanError, setScanError] = useState<string | null>(null);
   const [scannedBills, setScannedBills] = useState<QuickAddVisionBill[]>([]);
 
+  const handleSelectWalletAccount = (acc: WalletAccount) => {
+    setSelectedAccountId(acc.id);
+    setUserPickedAccount(true);
+    setSource(getAccountDefaultSource(acc.kind));
+    setRecognizedBankName(
+      acc.kind === 'bank' || acc.kind === 'credit' ? acc.bankName || acc.name : undefined
+    );
+  };
+
   useEffect(() => {
     if (open) {
-      setSource(defaultSource || 'manual');
-      setRecognizedBankName(undefined);
+      const initialAccId = resolveAccountId(defaultAccountId, defaultSource, defaultBankName);
+      const initialAcc = sortedAccounts.find((a) => a.id === initialAccId);
+      setSelectedAccountId(initialAccId);
+      setUserPickedAccount(Boolean(defaultAccountId));
+      setSource(
+        defaultSource || (initialAcc ? getAccountDefaultSource(initialAcc.kind) : 'manual')
+      );
+      setRecognizedBankName(
+        defaultBankName ||
+          (initialAcc && (initialAcc.kind === 'bank' || initialAcc.kind === 'credit')
+            ? initialAcc.bankName || initialAcc.name
+            : undefined)
+      );
       setRecognizedTime(undefined);
       setScanStatus(null);
       setScanError(null);
       setScannedBills([]);
     }
-  }, [open, defaultSource]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, defaultSource, defaultAccountId, defaultBankName]);
 
   // 按历史使用频次置顶常用分类，减少 30+ 分类翻找成本
   const typedCategories = useMemo(() => {
@@ -199,9 +266,14 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
     setExpression(String(bill.amount));
     setNote(bill.title);
     if (bill.date) setDate(bill.date);
-    setSource(bill.source);
-    setRecognizedBankName(bill.bankName);
     setRecognizedTime(bill.time);
+    // 如果用户尚未手动点选支付账户，且截图识别出了明确渠道（微信/支付宝/银行），自动切换对应钱包卡片
+    if (!userPickedAccount && bill.source !== 'manual') {
+      const matchedAccId = resolveAccountId(undefined, bill.source, bill.bankName);
+      if (matchedAccId) setSelectedAccountId(matchedAccId);
+      setSource(bill.source);
+      setRecognizedBankName(bill.bankName);
+    }
   };
 
   const handleScreenshotFile = async (file: File) => {
@@ -267,12 +339,22 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
     const fallbackDate = getTodayDateString();
     const fallbackTime = getCurrentTimeString();
 
-    const batch: Array<Omit<Transaction, 'id'>> = scannedBills.map((b) => {
+    const nowMs = Date.now();
+    const chosenAcc = sortedAccounts.find((a) => a.id === selectedAccountId);
+    const batch: Array<Omit<Transaction, 'id'>> = scannedBills.map((b, idx) => {
       const dStr = b.date || fallbackDate;
       const tStr = b.time || fallbackTime;
       const [y, m, d] = dStr.split('-').map(Number);
       const [hh, mm] = tStr.split(':').map(Number);
       const ts = new Date(y, m - 1, d, hh || 0, mm || 0).getTime();
+      const useChosenAcc = Boolean(chosenAcc && (userPickedAccount || b.source === 'manual'));
+      const finalSource = useChosenAcc && chosenAcc ? getAccountDefaultSource(chosenAcc.kind) : b.source;
+      const finalBankName =
+        useChosenAcc && chosenAcc && (chosenAcc.kind === 'bank' || chosenAcc.kind === 'credit')
+          ? chosenAcc.bankName || chosenAcc.name
+          : finalSource === 'bank'
+          ? b.bankName
+          : undefined;
       return {
         type: b.type,
         amount: b.amount,
@@ -283,9 +365,11 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
         note: b.title,
         date: dStr,
         time: tStr,
-        timestamp: Number.isFinite(ts) ? ts : Date.now(),
-        source: b.source,
-        bankName: b.source === 'bank' ? b.bankName : undefined,
+        timestamp: Number.isFinite(ts) ? ts : nowMs,
+        walletSyncAt: nowMs + idx,
+        source: finalSource,
+        accountId: useChosenAcc && chosenAcc ? chosenAcc.id : undefined,
+        bankName: finalBankName,
         matchReason: 'ai_classified',
       };
     });
@@ -313,10 +397,21 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
     }
     if (computed <= 0 || !activeCategory) return;
 
+    const nowMs = Date.now();
+    const isCurrentMoment = !recognizedTime && date === getTodayDateString();
     const time = recognizedTime || getCurrentTimeString();
     const [y, m, d] = date.split('-').map(Number);
     const [hh, mm] = time.split(':').map(Number);
-    const timestamp = new Date(y, m - 1, d, hh, mm).getTime();
+    const timestamp = isCurrentMoment ? nowMs : new Date(y, m - 1, d, hh, mm).getTime();
+
+    const activeAcc = sortedAccounts.find((a) => a.id === selectedAccountId);
+    const finalSource = activeAcc ? getAccountDefaultSource(activeAcc.kind) : source;
+    const finalBankName =
+      activeAcc && (activeAcc.kind === 'bank' || activeAcc.kind === 'credit')
+        ? activeAcc.bankName || activeAcc.name
+        : finalSource === 'bank'
+        ? recognizedBankName || defaultBankName
+        : undefined;
 
     onSave({
       type,
@@ -327,12 +422,10 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
       date,
       time,
       timestamp,
-      source,
-      accountId:
-        defaultAccountId && (!defaultSource || source === defaultSource)
-          ? defaultAccountId
-          : undefined,
-      bankName: source === 'bank' ? recognizedBankName || defaultBankName : undefined,
+      walletSyncAt: nowMs,
+      source: finalSource,
+      accountId: activeAcc ? activeAcc.id : undefined,
+      bankName: finalBankName,
       matchReason: scannedBills.length > 0 ? 'ai_classified' : 'manual',
     });
 
@@ -583,30 +676,53 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
             </label>
           </div>
 
-          {/* 支付渠道快捷标签 */}
+          {/* 支付方式 / 钱包账户选择栏（支持全部自定义银行卡、微信、支付宝、现金） */}
           <div className="flex items-center gap-1.5 pt-1 overflow-x-auto no-scrollbar">
-            <span className="text-[11px] text-slate-400 mr-0.5 shrink-0">渠道</span>
-            {(
-              [
-                ['manual', '手动'],
-                ['wechat', '微信'],
-                ['alipay', '支付宝'],
-                ['bank', '银行卡'],
-              ] as [BillSource, string][]
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setSource(key)}
-                className={`px-2 py-0.5 rounded-lg text-[11px] font-medium transition-colors cursor-pointer ${
-                  source === key
-                    ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
-                    : 'bg-white dark:bg-[#171B26] text-slate-500 dark:text-slate-400 border border-slate-200/70 dark:border-white/[0.06]'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
+            <span className="text-[11px] text-slate-400 mr-0.5 shrink-0">支付方式</span>
+            {sortedAccounts.length > 0
+              ? sortedAccounts.map((acc) => {
+                  const active = selectedAccountId === acc.id;
+                  const theme = getWalletTheme(acc.themeId);
+                  return (
+                    <button
+                      key={acc.id}
+                      type="button"
+                      onClick={() => handleSelectWalletAccount(acc)}
+                      className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg text-[11px] font-medium transition-colors cursor-pointer shrink-0 ${
+                        active
+                          ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
+                          : 'bg-white dark:bg-[#171B26] text-slate-600 dark:text-slate-300 border border-slate-200/70 dark:border-white/[0.06]'
+                      }`}
+                    >
+                      <span
+                        className="w-2 h-2 rounded-full shrink-0"
+                        style={{ backgroundColor: theme.edgeColor }}
+                      />
+                      <span>{acc.name}</span>
+                    </button>
+                  );
+                })
+              : (
+                  [
+                    ['manual', '现金/手动'],
+                    ['wechat', '微信'],
+                    ['alipay', '支付宝'],
+                    ['bank', '银行卡'],
+                  ] as [BillSource, string][]
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setSource(key)}
+                    className={`px-2 py-0.5 rounded-lg text-[11px] font-medium transition-colors cursor-pointer shrink-0 ${
+                      source === key
+                        ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
+                        : 'bg-white dark:bg-[#171B26] text-slate-500 dark:text-slate-400 border border-slate-200/70 dark:border-white/[0.06]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
           </div>
         </div>
 

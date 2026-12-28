@@ -291,11 +291,12 @@ export function computeWalletSnapshot(
       }
     }
 
-    // 仅将「校准时间点之后」的新流水自动计入余额，避免校准后重复扣除历史账单
-    if (matched.balanceUpdatedAt > 0 && tx.timestamp > matched.balanceUpdatedAt) {
+    // 实时余额联动规则：
+    // 1) 账户尚未手动校准余额（balanceUpdatedAt === 0）：全部关联流水直接实时计入余额，不再停在 ¥0.00
+    // 2) 账户已校准余额（balanceUpdatedAt > 0）：发生时间或记入/同步导入时间晚于校准时间点，即实时增减余额
+    const effectiveSyncTs = Math.max(tx.timestamp, tx.walletSyncAt ?? 0);
+    if (matched.balanceUpdatedAt === 0 || effectiveSyncTs > matched.balanceUpdatedAt) {
       summary.currentBalance += tx.type === 'income' ? amt : -amt;
-    } else if (matched.balanceUpdatedAt === 0 && matched.baseBalance !== 0) {
-      // 用户未设置基准时间但填过初始余额时，不追溯历史；校准后 balanceUpdatedAt 会写入时间戳
     }
   }
 

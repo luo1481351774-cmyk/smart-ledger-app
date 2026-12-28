@@ -302,6 +302,7 @@ export function useLedgerStore() {
     userMutatedTxRef.current = true;
     const created: Transaction = {
       ...tx,
+      walletSyncAt: tx.walletSyncAt ?? Date.now(),
       id: createUniqueId('tx'),
     };
     setTransactions((prev) => [created, ...prev].sort((a, b) => b.timestamp - a.timestamp));
@@ -767,7 +768,8 @@ export function useLedgerStore() {
         ...input,
         id: createUniqueId('acc'),
         order: walletAccounts.length,
-        balanceUpdatedAt: Date.now(),
+        // 仅当用户明确填写了非 0 初始余额时才锁定校准基准时间；初始为 0 时允许后续导入/流水自由同步更新
+        balanceUpdatedAt: input.baseBalance !== 0 ? Date.now() : 0,
         createdAt: new Date().toISOString(),
       };
       setWalletAccounts((prev) => [...prev, created]);
@@ -872,56 +874,67 @@ export function useLedgerStore() {
   /**
    * 导入银行卡账单带「余额」列时，自动匹配（或新建）对应银行卡并同步最新余额
    */
-  const syncBankBalanceToWallet = useCallback((latest?: BankLatestBalance): string | null => {
-    if (!latest || !Number.isFinite(latest.balance)) return null;
-    userMutatedWalletRef.current = true;
-    const targetBank = latest.bankName.trim() || '银行卡';
-    let syncedName: string | null = null;
+  const syncBankBalanceToWallet = useCallback(
+    (latest?: BankLatestBalance, force = false, targetAccountId?: string): string | null => {
+      if (!latest || !Number.isFinite(latest.balance)) return null;
+      userMutatedWalletRef.current = true;
+      const targetBank = latest.bankName.trim() || '银行卡';
+      let syncedName: string | null = null;
 
-    setWalletAccounts((prev) => {
-      const idx = prev.findIndex(
-        (a) =>
-          (a.kind === 'bank' || a.kind === 'credit') &&
-          ((a.bankName && (a.bankName.includes(targetBank) || targetBank.includes(a.bankName))) ||
-            a.name.includes(targetBank) ||
-            targetBank.includes(a.name))
-      );
-
-      if (idx >= 0) {
-        const existing = prev[idx];
-        // 仅当银行账单余额时间更新（或尚未校准过）时才覆盖，避免导入旧月份账单把新余额覆盖回去
-        if (existing.balanceUpdatedAt > latest.timestamp) {
-          return prev;
+      setWalletAccounts((prev) => {
+        let idx = targetAccountId ? prev.findIndex((a) => a.id === targetAccountId) : -1;
+        if (idx === -1) {
+          idx = prev.findIndex(
+            (a) =>
+              (a.kind === 'bank' || a.kind === 'credit') &&
+              ((a.bankName && (a.bankName.includes(targetBank) || targetBank.includes(a.bankName))) ||
+                a.name.includes(targetBank) ||
+                targetBank.includes(a.name))
+          );
         }
-        syncedName = existing.name;
-        const next = [...prev];
-        next[idx] = {
-          ...existing,
+
+        if (idx >= 0) {
+          const existing = prev[idx];
+          // 显式导入同步或原账户尚未校准/余额为 0 时直接更新；否则仅当账单余额时间更新时覆盖
+          if (
+            !force &&
+            existing.balanceUpdatedAt > 0 &&
+            existing.baseBalance !== 0 &&
+            existing.balanceUpdatedAt > latest.timestamp
+          ) {
+            return prev;
+          }
+          syncedName = existing.name;
+          const next = [...prev];
+          next[idx] = {
+            ...existing,
+            baseBalance: Math.round(latest.balance * 100) / 100,
+            balanceUpdatedAt: latest.timestamp,
+          };
+          return next;
+        }
+
+        // 钱包里还没有这张银行卡时，自动新增一张对应品牌配色的储蓄卡
+        syncedName = targetBank;
+        const created: WalletAccount = {
+          id: createUniqueId('acc'),
+          name: targetBank,
+          kind: 'bank',
+          bankName: targetBank,
+          themeId: inferThemeForBankName(targetBank),
           baseBalance: Math.round(latest.balance * 100) / 100,
           balanceUpdatedAt: latest.timestamp,
+          includeInTotal: true,
+          order: prev.length,
+          createdAt: new Date().toISOString(),
         };
-        return next;
-      }
+        return [...prev, created];
+      });
 
-      // 钱包里还没有这张银行卡时，自动新增一张对应品牌配色的储蓄卡
-      syncedName = targetBank;
-      const created: WalletAccount = {
-        id: createUniqueId('acc'),
-        name: targetBank,
-        kind: 'bank',
-        bankName: targetBank,
-        themeId: inferThemeForBankName(targetBank),
-        baseBalance: Math.round(latest.balance * 100) / 100,
-        balanceUpdatedAt: latest.timestamp,
-        includeInTotal: true,
-        order: prev.length,
-        createdAt: new Date().toISOString(),
-      };
-      return [...prev, created];
-    });
-
-    return syncedName;
-  }, []);
+      return syncedName;
+    },
+    []
+  );
 
   const updateVisionConfig = useCallback((patch: Partial<VisionAIConfig>) => {
     setVisionConfigState((prev) => {

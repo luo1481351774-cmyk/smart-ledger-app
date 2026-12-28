@@ -601,12 +601,18 @@ export function App() {
                   categories={store.categories}
                   customRules={store.customRules}
                   importHistory={store.importHistory}
+                  walletAccounts={store.walletAccounts}
                   visionConfig={store.visionConfig}
                   onConfirmImport={(items, meta, openEnrichAfter) => {
                     store.importTransactions(items, meta);
-                    const syncedBankName = meta.latestBankBalance
-                      ? store.syncBankBalanceToWallet(meta.latestBankBalance)
-                      : null;
+                    const syncedBankName =
+                      meta.latestBankBalance && meta.syncWalletBalance !== false
+                        ? store.syncBankBalanceToWallet(
+                            meta.latestBankBalance,
+                            true,
+                            meta.targetAccountId
+                          )
+                        : null;
                     triggerHaptic('success');
                     if (items.length > 0) {
                       setSelectedMonth(items[0].date.slice(0, 7));
@@ -615,6 +621,8 @@ export function App() {
                     const balHint =
                       syncedBankName && meta.latestBankBalance
                         ? `，已同步「${syncedBankName}」余额 ¥${meta.latestBankBalance.balance.toFixed(2)}`
+                        : meta.syncWalletBalance !== false && items.length > 0
+                        ? '，已实时更新钱包余额'
                         : '';
                     if (openEnrichAfter) {
                       setActiveTab('ledger');
@@ -736,6 +744,7 @@ export function App() {
             <QuickAddSheet
               open={quickAddOpen}
               categories={store.categories}
+              walletAccounts={store.walletAccounts}
               transactions={store.transactions}
               customRules={store.customRules}
               visionConfig={store.visionConfig}
@@ -772,6 +781,7 @@ export function App() {
               transaction={editingTx}
               allTransactions={store.transactions}
               categories={store.categories}
+              walletAccounts={store.walletAccounts}
               onClose={() => setEditingTx(null)}
               onUpdate={(id, patch, rememberRule) => {
                 const syncedOthers = store.updateTransactionWithRule(id, patch, rememberRule);

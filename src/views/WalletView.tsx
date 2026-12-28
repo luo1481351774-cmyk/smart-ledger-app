@@ -970,7 +970,7 @@ export const WalletView: React.FC<WalletViewProps> = ({
             </div>
 
             <p className="text-xs text-slate-400 leading-relaxed">
-              填入该账户现在的真实存款（信用卡欠款可填负数，如 <code className="font-semibold">-1200</code>）。校准后，从此时间点起的新记账和导入账单会自动增减余额。
+              填入该账户现在的真实存款（信用卡欠款可填负数，如 <code className="font-semibold">-1200</code>）。校准后，从此起的新记一笔、截图导入与勾选同步的账单导入都会实时增减余额，不会重复扣减校准前的旧账。
             </p>
 
             <div className="flex items-center gap-2 bg-slate-50 dark:bg-white/[0.05] border border-slate-200/80 dark:border-white/[0.1] rounded-2xl px-3.5 py-2.5">

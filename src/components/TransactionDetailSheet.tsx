@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Camera, Check, ChevronDown, ChevronUp, Loader2, Search, Sparkles, Trash2, X } from 'lucide-react';
-import { Category, Transaction, TransactionType } from '../types/ledger';
+import { Category, Transaction, TransactionType, WalletAccount } from '../types/ledger';
 import {
   extractSuggestedKeyword,
   getMatchReasonLabel,
@@ -8,12 +8,18 @@ import {
 } from '../utils/categorizer';
 import { getSourceLabel } from '../utils/format';
 import { isPendingReviewBill, isUnclearBill } from '../utils/orderMatcher';
+import {
+  getAccountDefaultSource,
+  getWalletTheme,
+  matchTransactionToAccount,
+} from '../utils/walletEngine';
 import { CategoryIcon } from './CategoryIcon';
 
 interface TransactionDetailSheetProps {
   transaction: Transaction | null;
   allTransactions: Transaction[];
   categories: Category[];
+  walletAccounts?: WalletAccount[];
   onClose: () => void;
   onUpdate: (
     id: string,
@@ -30,6 +36,7 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
   transaction,
   allTransactions,
   categories,
+  walletAccounts = [],
   onClose,
   onUpdate,
   onDelete,
@@ -37,12 +44,17 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
   onAIClassifySingle,
   aiClassifying = false,
 }) => {
+  const sortedAccounts = useMemo(
+    () => [...walletAccounts].sort((a, b) => a.order - b.order),
+    [walletAccounts]
+  );
   const [type, setType] = useState<TransactionType>('expense');
   const [categoryId, setCategoryId] = useState<string>('food');
   const [amount, setAmount] = useState<string>('');
   const [title, setTitle] = useState<string>('');
   const [note, setNote] = useState<string>('');
   const [date, setDate] = useState<string>('');
+  const [selectedAccountId, setSelectedAccountId] = useState<string>('');
   const [rememberRule, setRememberRule] = useState<boolean>(false);
   const [ruleKeyword, setRuleKeyword] = useState<string>('');
   const [isRefunded, setIsRefunded] = useState<boolean>(false);
@@ -59,6 +71,8 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
     setTitle(transaction.title);
     setNote(transaction.note || '');
     setDate(transaction.date);
+    const matchedAcc = matchTransactionToAccount(transaction, sortedAccounts);
+    setSelectedAccountId(transaction.accountId || matchedAcc?.id || '');
     setRememberRule(false);
     setRuleKeyword(extractSuggestedKeyword(transaction));
     setIsRefunded(Boolean(transaction.isRefunded));
@@ -152,6 +166,10 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
     const computedTs = new Date(y, m - 1, d, hh || 0, mm || 0).getTime();
     const timestamp = Number.isFinite(computedTs) ? computedTs : transaction.timestamp;
 
+    const chosenAcc = sortedAccounts.find((a) => a.id === selectedAccountId);
+    const prevMatchedAcc = matchTransactionToAccount(transaction, sortedAccounts);
+    const accountChanged = Boolean(chosenAcc && chosenAcc.id !== prevMatchedAcc?.id);
+
     const patch: Partial<Transaction> = {
       type,
       amount: isRefunded ? 0 : parsedAmount,
@@ -160,6 +178,17 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
       note: note.trim() || undefined,
       date: validDate,
       timestamp,
+      ...(chosenAcc
+        ? {
+            accountId: chosenAcc.id,
+            source: getAccountDefaultSource(chosenAcc.kind),
+            bankName:
+              chosenAcc.kind === 'bank' || chosenAcc.kind === 'credit'
+                ? chosenAcc.bankName || chosenAcc.name
+                : undefined,
+            ...(accountChanged ? { walletSyncAt: Date.now() } : {}),
+          }
+        : {}),
       // 待确认账单一旦点击保存（即便用户确认它就是「其他」），一律标记为已手动确认并清除缺明细态
       matchReason: categoryChanged || wasPending ? 'manual' : transaction.matchReason,
       needsDetail: isRefunded || categoryChanged || wasPending ? false : transaction.needsDetail,
@@ -484,6 +513,39 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
                 className="w-4 h-4 rounded accent-teal-600 shrink-0"
               />
             </label>
+          )}
+
+          {/* 支付方式 / 钱包账户选择 */}
+          {sortedAccounts.length > 0 && (
+            <div>
+              <label className="block text-[11px] font-medium text-slate-400 mb-1.5">
+                支付方式 / 钱包账户
+              </label>
+              <div className="flex flex-wrap gap-1.5">
+                {sortedAccounts.map((acc) => {
+                  const active = selectedAccountId === acc.id;
+                  const theme = getWalletTheme(acc.themeId);
+                  return (
+                    <button
+                      key={acc.id}
+                      type="button"
+                      onClick={() => setSelectedAccountId(acc.id)}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-semibold transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-950'
+                          : 'bg-slate-100 dark:bg-white/[0.06] text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      <span
+                        className="w-2 h-2 rounded-full shrink-0"
+                        style={{ backgroundColor: theme.edgeColor }}
+                      />
+                      <span>{acc.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           )}
 
           {/* 基础字段编辑 */}
