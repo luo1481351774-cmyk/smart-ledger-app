@@ -3,35 +3,53 @@ import {
   ArrowRight,
   CalendarRange,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Eye,
   EyeOff,
   Pencil,
+  Plus,
+  Sparkles,
+  Trash2,
   TrendingUp,
 } from 'lucide-react';
 import { CategoryIcon } from '../components/CategoryIcon';
 import { DailyBarChart, DailyPoint } from '../components/DailyBarChart';
 import { DonutChart, DonutSlice } from '../components/DonutChart';
 import { PeriodBarChart } from '../components/PeriodBarChart';
-import { Category, Transaction, TransactionType } from '../types/ledger';
+import { Category, CustomFoodRule, Transaction, TransactionType } from '../types/ledger';
 import {
   formatCompactNumber,
   formatMonthLabel,
   shiftMonth,
 } from '../utils/format';
-import { computeFoodSummary } from '../utils/foodSummary';
+import {
+  BUILT_IN_FOOD_VARIETIES,
+  FOOD_RULE_EMOJI_CHOICES,
+  computeFoodSummary,
+} from '../utils/foodSummary';
 import { computePeriodStats, StatsScope } from '../utils/statsEngine';
 
 interface StatsViewProps {
   transactions: Transaction[];
   categories: Category[];
+  customFoodRules?: CustomFoodRule[];
   selectedMonth: string;
   onChangeMonth: (month: string) => void;
   monthlyBudget: number;
   onChangeBudget: (amount: number) => void;
   privacyHidden?: boolean;
   onTogglePrivacy?: () => void;
+  onAddFoodRule?: (
+    keyword: string,
+    varietyId: string,
+    varietyLabel: string,
+    emoji: string
+  ) => void;
+  onToggleFoodRule?: (id: string) => void;
+  onDeleteFoodRule?: (id: string) => void;
   onJumpToCategory: (catId: string) => void;
   onSelectTransaction: (tx: Transaction) => void;
 }
@@ -39,12 +57,16 @@ interface StatsViewProps {
 export const StatsView: React.FC<StatsViewProps> = ({
   transactions,
   categories,
+  customFoodRules = [],
   selectedMonth,
   onChangeMonth,
   monthlyBudget,
   onChangeBudget,
   privacyHidden = false,
   onTogglePrivacy,
+  onAddFoodRule,
+  onToggleFoodRule,
+  onDeleteFoodRule,
   onJumpToCategory,
   onSelectTransaction,
 }) => {
@@ -56,6 +78,12 @@ export const StatsView: React.FC<StatsViewProps> = ({
   const [selectedCatId, setSelectedCatId] = useState<string | null>(null);
   const [selectedFoodId, setSelectedFoodId] = useState<string | null>(null);
   const [showAllFoods, setShowAllFoods] = useState(false);
+  const [showFoodRulesPanel, setShowFoodRulesPanel] = useState(false);
+  const [showAllFoodRules, setShowAllFoodRules] = useState(false);
+  const [foodRuleKeyword, setFoodRuleKeyword] = useState('');
+  const [foodRuleVarietyId, setFoodRuleVarietyId] = useState<string>('burger');
+  const [customFoodLabel, setCustomFoodLabel] = useState('');
+  const [customFoodEmoji, setCustomFoodEmoji] = useState('🍽️');
   const [editingBudget, setEditingBudget] = useState(false);
   const [budgetDraft, setBudgetDraft] = useState(String(monthlyBudget));
 
@@ -125,10 +153,51 @@ export const StatsView: React.FC<StatsViewProps> = ({
             scope: deferredScope,
             selectedMonth,
             selectedYear,
+            customFoodRules,
           })
         : null,
-    [transactions, deferredType, deferredScope, selectedMonth, selectedYear]
+    [transactions, deferredType, deferredScope, selectedMonth, selectedYear, customFoodRules]
   );
+
+  // 合并内置食物品类 + 用户创建过的自定义食物品类，方便复用
+  const foodVarietyOptions = useMemo(() => {
+    const map = new Map(BUILT_IN_FOOD_VARIETIES.map((v) => [v.id, v]));
+    for (const rule of customFoodRules) {
+      if (!map.has(rule.varietyId)) {
+        map.set(rule.varietyId, {
+          id: rule.varietyId,
+          label: rule.varietyLabel,
+          emoji: rule.emoji || '🍽️',
+        });
+      }
+    }
+    return Array.from(map.values());
+  }, [customFoodRules]);
+
+  const handleSubmitFoodRule = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onAddFoodRule) return;
+    const kw = foodRuleKeyword.trim();
+    if (!kw) return;
+    if (foodRuleVarietyId === '__custom__') {
+      const label = customFoodLabel.trim();
+      if (!label) return;
+      onAddFoodRule(kw, `custom_food_${Date.now()}`, label, customFoodEmoji || '🍽️');
+      setCustomFoodLabel('');
+    } else {
+      const target = foodVarietyOptions.find((v) => v.id === foodRuleVarietyId);
+      if (!target) return;
+      onAddFoodRule(kw, target.id, target.label, target.emoji);
+    }
+    setFoodRuleKeyword('');
+  };
+
+  const quickPrefillFoodRule = (tx: Transaction) => {
+    const raw = (tx.product || tx.merchant || tx.title || '').trim();
+    const firstPart = raw.split(/[·+/\s]/).find((s) => s.trim().length >= 2) || raw;
+    setFoodRuleKeyword(firstPart.slice(0, 18));
+    setShowFoodRulesPanel(true);
+  };
 
   const activeFoodBucket = useMemo(
     () => foodSummary?.varieties.find((v) => v.id === selectedFoodId) || null,
@@ -636,10 +705,16 @@ export const StatsView: React.FC<StatsViewProps> = ({
       {/* 饮食足迹：吃了哪些食物种类及次数总结 */}
       {type === 'expense' && foodSummary && foodSummary.totalMeals > 0 && (
         <div className="bg-white dark:bg-[#131620] rounded-[24px] p-4 border border-slate-200/70 dark:border-white/[0.07] space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                饮食足迹 · 吃了什么
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                <span>饮食足迹 · 吃了什么</span>
+                {foodSummary.learnedCount > 0 && (
+                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-indigo-500/12 text-indigo-600 dark:text-indigo-400 text-[10px] font-semibold">
+                    <Sparkles className="w-2.5 h-2.5" />
+                    自学习 {foodSummary.learnedCount} 笔
+                  </span>
+                )}
               </h3>
               <p className="text-[11px] text-slate-400 mt-0.5 tabular-nums">
                 共 {foodSummary.totalMeals} 顿/笔 · 合计{' '}
@@ -649,16 +724,177 @@ export const StatsView: React.FC<StatsViewProps> = ({
                   : ''}
               </p>
             </div>
-            {foodSummary.varieties.length > 6 && (
-              <button
-                type="button"
-                onClick={() => setShowAllFoods((v) => !v)}
-                className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 shrink-0 cursor-pointer"
-              >
-                {showAllFoods ? '收起' : `全部 (${foodSummary.varieties.length})`}
-              </button>
-            )}
+            <div className="flex items-center gap-2 shrink-0">
+              {onAddFoodRule && (
+                <button
+                  type="button"
+                  onClick={() => setShowFoodRulesPanel((v) => !v)}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-xl text-[11px] font-semibold transition-colors cursor-pointer ${
+                    showFoodRulesPanel
+                      ? 'bg-orange-500 text-white'
+                      : 'bg-orange-500/12 text-orange-700 dark:text-orange-300 hover:bg-orange-500/20'
+                  }`}
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>规则{customFoodRules.length > 0 ? `(${customFoodRules.length})` : ''}</span>
+                </button>
+              )}
+              {foodSummary.varieties.length > 6 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllFoods((v) => !v)}
+                  className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 shrink-0 cursor-pointer"
+                >
+                  {showAllFoods ? '收起' : `全部 (${foodSummary.varieties.length})`}
+                </button>
+              )}
+            </div>
           </div>
+
+          {/* 自定义食物关键词规则面板（可折叠） */}
+          {showFoodRulesPanel && onAddFoodRule && (
+            <div className="rounded-2xl bg-slate-50 dark:bg-white/[0.04] border border-orange-500/20 p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                  教轻账认识你的食物（最高优先级）
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowFoodRulesPanel(false)}
+                  className="text-[11px] text-slate-400 hover:text-slate-600 cursor-pointer"
+                >
+                  收起
+                </button>
+              </div>
+              <form onSubmit={handleSubmitFoodRule} className="space-y-2">
+                <input
+                  type="text"
+                  value={foodRuleKeyword}
+                  onChange={(e) => setFoodRuleKeyword(e.target.value)}
+                  placeholder="关键词，多个用 | 分隔（如：元气堡|鸡肉卷|肯德基）"
+                  className="w-full bg-white dark:bg-[#131620] border border-slate-200/80 dark:border-white/[0.08] rounded-xl px-3 py-1.5 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-orange-400"
+                />
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] text-slate-500 shrink-0">归为食物</span>
+                  <select
+                    value={foodRuleVarietyId}
+                    onChange={(e) => setFoodRuleVarietyId(e.target.value)}
+                    className="flex-1 bg-white dark:bg-[#131620] border border-slate-200/80 dark:border-white/[0.08] rounded-xl px-2.5 py-1.5 text-xs text-slate-900 dark:text-white focus:outline-none"
+                  >
+                    {foodVarietyOptions.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.emoji} {opt.label}
+                      </option>
+                    ))}
+                    <option value="__custom__">✨ 自定义新食物种类...</option>
+                  </select>
+                  <button
+                    type="submit"
+                    className="px-3 py-1.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-semibold shrink-0 cursor-pointer"
+                  >
+                    保存
+                  </button>
+                </div>
+
+                {foodRuleVarietyId === '__custom__' && (
+                  <div className="space-y-1.5 pt-1">
+                    <input
+                      type="text"
+                      value={customFoodLabel}
+                      onChange={(e) => setCustomFoodLabel(e.target.value)}
+                      placeholder="输入新食物品类名称（如：关东煮、轻食沙拉、夜宵）"
+                      className="w-full bg-white dark:bg-[#131620] border border-slate-200/80 dark:border-white/[0.08] rounded-xl px-3 py-1.5 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none"
+                    />
+                    <div className="flex flex-wrap gap-1">
+                      {FOOD_RULE_EMOJI_CHOICES.map((em) => (
+                        <button
+                          key={em}
+                          type="button"
+                          onClick={() => setCustomFoodEmoji(em)}
+                          className={`w-7 h-7 rounded-lg text-sm flex items-center justify-center cursor-pointer ${
+                            customFoodEmoji === em
+                              ? 'bg-orange-500/20 ring-1 ring-orange-500'
+                              : 'bg-white dark:bg-[#131620]'
+                          }`}
+                        >
+                          {em}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </form>
+
+              {customFoodRules.length > 0 && (
+                <div className="pt-2 border-t border-slate-200/60 dark:border-white/[0.06] space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px] text-slate-400">
+                    <span>已添加 {customFoodRules.length} 条食物规则</span>
+                    {customFoodRules.length > 4 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowAllFoodRules((v) => !v)}
+                        className="text-orange-600 dark:text-orange-400 font-semibold inline-flex items-center gap-0.5 cursor-pointer"
+                      >
+                        <span>{showAllFoodRules ? '收起' : `展开全部 (${customFoodRules.length})`}</span>
+                        {showAllFoodRules ? (
+                          <ChevronUp className="w-3 h-3" />
+                        ) : (
+                          <ChevronDown className="w-3 h-3" />
+                        )}
+                      </button>
+                    )}
+                  </div>
+                  <div className="divide-y divide-slate-200/50 dark:divide-white/[0.05]">
+                    {(showAllFoodRules ? customFoodRules : customFoodRules.slice(0, 4)).map(
+                      (rule) => (
+                        <div
+                          key={rule.id}
+                          className="py-1.5 flex items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="flex items-center gap-2 min-w-0 flex-1">
+                            {onToggleFoodRule && (
+                              <button
+                                type="button"
+                                onClick={() => onToggleFoodRule(rule.id)}
+                                className={`w-7 h-4 rounded-full transition-colors relative shrink-0 cursor-pointer ${
+                                  rule.enabled
+                                    ? 'bg-emerald-500'
+                                    : 'bg-slate-300 dark:bg-slate-600'
+                                }`}
+                                aria-label={rule.enabled ? '停用食物规则' : '启用食物规则'}
+                              >
+                                <span
+                                  className={`absolute top-0.5 w-3 h-3 rounded-full bg-white transition-transform ${
+                                    rule.enabled ? 'left-3.5' : 'left-0.5'
+                                  }`}
+                                />
+                              </button>
+                            )}
+                            <span className="font-medium text-slate-800 dark:text-slate-100 truncate">
+                              {rule.keyword}
+                            </span>
+                            <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-orange-500/12 text-orange-700 dark:text-orange-300 shrink-0">
+                              {rule.emoji} {rule.varietyLabel}
+                            </span>
+                          </div>
+                          {onDeleteFoodRule && (
+                            <button
+                              type="button"
+                              onClick={() => onDeleteFoodRule(rule.id)}
+                              className="p-1 text-slate-400 hover:text-red-500 cursor-pointer shrink-0"
+                              aria-label="删除食物规则"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      )
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="grid grid-cols-2 gap-2">
             {(showAllFoods ? foodSummary.varieties : foodSummary.varieties.slice(0, 6)).map(
@@ -709,24 +945,35 @@ export const StatsView: React.FC<StatsViewProps> = ({
                 {activeFoodBucket.emoji} {activeFoodBucket.label} · 共吃了 {activeFoodBucket.count} 次（最近 {activeFoodBucket.items.length} 笔）
               </div>
               {activeFoodBucket.items.map((tx) => (
-                <button
+                <div
                   key={tx.id}
-                  type="button"
-                  onClick={() => onSelectTransaction(tx)}
-                  className="w-full flex items-center justify-between text-xs py-1.5 px-2 rounded-xl hover:bg-slate-50 dark:hover:bg-white/[0.04] cursor-pointer"
+                  className="w-full flex items-center justify-between gap-1.5 text-xs py-1.5 px-2 rounded-xl hover:bg-slate-50 dark:hover:bg-white/[0.04]"
                 >
-                  <div className="min-w-0 text-left">
+                  <button
+                    type="button"
+                    onClick={() => onSelectTransaction(tx)}
+                    className="min-w-0 text-left flex-1 cursor-pointer"
+                  >
                     <div className="font-medium text-slate-700 dark:text-slate-200 truncate">
                       {tx.title}
                     </div>
                     <div className="text-[10px] text-slate-400 tabular-nums">
                       {tx.date} {tx.time}
                     </div>
-                  </div>
-                  <span className="font-semibold tabular-nums text-slate-900 dark:text-white ml-2 shrink-0">
+                  </button>
+                  {activeFoodBucket.id === 'other_food' && onAddFoodRule && (
+                    <button
+                      type="button"
+                      onClick={() => quickPrefillFoodRule(tx)}
+                      className="px-2 py-0.5 rounded-lg bg-orange-500/12 text-orange-700 dark:text-orange-300 text-[10px] font-semibold shrink-0 cursor-pointer"
+                    >
+                      设规则
+                    </button>
+                  )}
+                  <span className="font-semibold tabular-nums text-slate-900 dark:text-white ml-1 shrink-0">
                     {privacyHidden ? '¥••••' : `¥${formatCompactNumber(tx.amount)}`}
                   </span>
-                </button>
+                </div>
               ))}
             </div>
           )}

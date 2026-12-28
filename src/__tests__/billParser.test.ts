@@ -1195,4 +1195,151 @@ describe('WeChat Pay & Alipay Bill Parser + Auto-Categorizer', () => {
     });
     expect(otp).toBeNull();
   });
+
+  it('collapses single takeaway/flash-buy order detail line items into one grand-total order instead of splitting per food item', () => {
+    // 场景 1：AI 同时返回了 3 件单品 + 打包费 + 底部实付款 11.5
+    const aiWithTotal = JSON.stringify([
+      { productName: '芝士蜂蜜芥末鸡肉元气堡/个', shopName: '7-Eleven便利店(光明天安云谷7435店)', amount: 2.75 },
+      { productName: '火腿扒元气堡/个', shopName: '7-Eleven便利店(光明天安云谷7435店)', amount: 2.75 },
+      { productName: '山珍五菌卤肉饭/份', shopName: '7-Eleven便利店(光明天安云谷7435店)', amount: 5.2 },
+      { productName: '打包费', shopName: '7-Eleven便利店(光明天安云谷7435店)', amount: 0.8 },
+      { productName: '实付款', shopName: '7-Eleven便利店(光明天安云谷7435店)', amount: 11.5 },
+    ]);
+    const res1 = parseJsonOrdersFromAIContent(aiWithTotal, 'takeaway.jpg');
+    expect(res1.orders).toHaveLength(1);
+    expect(res1.orders[0].amount).toBe(11.5);
+    expect(res1.orders[0].productName).toContain('芝士蜂蜜芥末鸡肉元气堡');
+    expect(res1.orders[0].productName).toContain('山珍五菌卤肉饭');
+    expect(res1.orders[0].productName).not.toContain('打包费');
+
+    // 场景 2：AI 漏掉了底部的「实付款 11.5」，只输出了 3 件单品 + 打包费 0.8
+    const aiWithoutTotal = JSON.stringify([
+      { productName: '芝士蜂蜜芥末鸡肉元气堡/个', shopName: '7-Eleven便利店', amount: 2.75 },
+      { productName: '火腿扒元气堡/个', shopName: '7-Eleven便利店', amount: 2.75 },
+      { productName: '山珍五菌卤肉饭/份', shopName: '7-Eleven便利店', amount: 5.2 },
+      { productName: '打包费', shopName: '7-Eleven便利店', amount: 0.8 },
+    ]);
+    const res2 = parseJsonOrdersFromAIContent(aiWithoutTotal, 'takeaway.jpg');
+    expect(res2.orders).toHaveLength(1);
+    expect(res2.orders[0].amount).toBe(11.5);
+
+    // 场景 3：QuickAdd 识图同样自动把单笔外卖详情页合并为 1 笔 ¥11.5 饮食账单
+    const quickAddRaw = JSON.stringify({
+      bills: [
+        { type: 'expense', amount: 2.75, merchant: '7-Eleven便利店', product: '芝士蜂蜜芥末鸡肉元气堡/个', categoryId: 'food' },
+        { type: 'expense', amount: 2.75, merchant: '7-Eleven便利店', product: '火腿扒元气堡/个', categoryId: 'food' },
+        { type: 'expense', amount: 5.2, merchant: '7-Eleven便利店', product: '山珍五菌卤肉饭/份', categoryId: 'food' },
+        { type: 'expense', amount: 0.8, merchant: '7-Eleven便利店', product: '打包费', categoryId: 'food' },
+      ],
+    });
+    const quickMerged = parseQuickAddBillsFromAIContent(quickAddRaw, DEFAULT_CATEGORIES);
+    expect(quickMerged).toHaveLength(1);
+    expect(quickMerged[0].amount).toBe(11.5);
+    expect(quickMerged[0].categoryId).toBe('food');
+    expect(quickMerged[0].title).toContain('元气堡');
+
+    // 场景 4：多笔不同店铺的订单列表绝不能误合并
+    const multiShopRaw = JSON.stringify([
+      { productName: '生椰拿铁', shopName: '瑞幸咖啡', amount: 9.9 },
+      { productName: '纯棉男袜', shopName: '优衣库', amount: 39.9 },
+      { productName: '无线鼠标', shopName: '京东自营', amount: 49.8 },
+    ]);
+    const resMulti = parseJsonOrdersFromAIContent(multiShopRaw, 'list.jpg');
+    expect(resMulti.orders).toHaveLength(3);
+  });
+
+  it('supports custom food rules, convenience/canteen fallback, multi-dish scoring, and merchant self-learning in foodSummary', () => {
+    const txs: Transaction[] = [
+      // 1. 多菜品合单：2 个元气堡 + 1 个卤肉饭 -> 优先按具体食物命中分归入汉堡炸鸡（不误判为便利店）
+      {
+        id: 'fl_1',
+        type: 'expense',
+        amount: 11.5,
+        categoryId: 'food',
+        title: '7-Eleven便利店 · 芝士蜂蜜芥末鸡肉元气堡+火腿扒元气堡+山珍五菌卤肉饭',
+        merchant: '7-Eleven便利店',
+        product: '芝士蜂蜜芥末鸡肉元气堡+火腿扒元气堡+山珍五菌卤肉饭',
+        date: '2026-12-27',
+        time: '22:58',
+        timestamp: 1,
+        source: 'wechat',
+      },
+      // 2. 历史店铺自学习：先有明确吃面记录，后续同店「扫码付款」自动学会归为面条拉面
+      {
+        id: 'fl_2',
+        type: 'expense',
+        amount: 18,
+        categoryId: 'food',
+        title: '阿强小吃 · 招牌牛肉拉面',
+        merchant: '阿强小吃',
+        product: '招牌牛肉拉面',
+        date: '2026-11-10',
+        time: '12:00',
+        timestamp: 2,
+        source: 'wechat',
+      },
+      {
+        id: 'fl_3',
+        type: 'expense',
+        amount: 20,
+        categoryId: 'food',
+        title: '阿强小吃',
+        merchant: '阿强小吃',
+        product: '扫码付款',
+        date: '2026-12-20',
+        time: '12:15',
+        timestamp: 3,
+        source: 'wechat',
+      },
+      // 3. 用户自定义食物规则（最高优先级，支持新建品类）
+      {
+        id: 'fl_4',
+        type: 'expense',
+        amount: 15,
+        categoryId: 'food',
+        title: '校门口秘制臭豆腐',
+        date: '2026-12-22',
+        time: '21:30',
+        timestamp: 4,
+        source: 'alipay',
+      },
+      // 4. 无具体商品名时，便利店与食堂走通用兜底，不再全堆在「其他餐饮」
+      {
+        id: 'fl_5',
+        type: 'expense',
+        amount: 12,
+        categoryId: 'food',
+        title: '深圳理工大学第一食堂',
+        date: '2026-12-23',
+        time: '12:10',
+        timestamp: 5,
+        source: 'wechat',
+      },
+    ];
+
+    const summary = computeFoodSummary(txs, {
+      scope: 'month',
+      selectedMonth: '2026-12',
+      selectedYear: '2026',
+      customFoodRules: [
+        {
+          id: 'fr_1',
+          keyword: '臭豆腐|铁板鱿鱼',
+          varietyId: 'custom_night_snack',
+          varietyLabel: '校园夜宵',
+          emoji: '🍢',
+          enabled: true,
+          createdAt: '2026-12-27T00:00:00Z',
+        },
+      ],
+    });
+
+    expect(summary.totalMeals).toBe(4);
+    expect(summary.learnedCount).toBe(1);
+    expect(summary.varieties.find((v) => v.id === 'burger')?.count).toBe(1);
+    expect(summary.varieties.find((v) => v.id === 'noodles')?.count).toBe(1);
+    expect(summary.varieties.find((v) => v.id === 'custom_night_snack')?.count).toBe(1);
+    expect(summary.varieties.find((v) => v.id === 'canteen')?.count).toBe(1);
+    expect(summary.varieties.find((v) => v.id === 'other_food')).toBeUndefined();
+  });
 });

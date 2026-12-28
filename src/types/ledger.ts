@@ -93,6 +93,16 @@ export interface CategoryRule {
   createdAt: string;
 }
 
+export interface CustomFoodRule {
+  id: string;
+  keyword: string; // 支持 | 或逗号分隔多个关键词（如「元气堡|鸡肉卷」）
+  varietyId: string; // 内置食物品类 ID 或 custom_food_* 自定义品类 ID
+  varietyLabel: string; // 显示名称（如「汉堡炸鸡」或「关东煮」）
+  emoji: string; // 图标 emoji
+  enabled: boolean;
+  createdAt: string;
+}
+
 export interface BuiltInRule {
   id: string;
   categoryId: string;
@@ -203,6 +213,7 @@ export interface LedgerDataBackup {
   transactions: Transaction[];
   categories: Category[];
   customRules: CategoryRule[];
+  customFoodRules?: CustomFoodRule[];
   monthlyBudget: number;
   importHistory: ImportHistoryEntry[];
   walletAccounts?: WalletAccount[];

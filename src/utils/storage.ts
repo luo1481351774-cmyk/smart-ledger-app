@@ -2,6 +2,7 @@ import { DEFAULT_CATEGORIES } from '../data/defaultCategories';
 import {
   Category,
   CategoryRule,
+  CustomFoodRule,
   ImportHistoryEntry,
   ThemeMode,
   Transaction,
@@ -16,6 +17,7 @@ const STORAGE_KEYS = {
   categories: 'smart_ledger_categories_v1',
   categoriesSchemaVersion: 'smart_ledger_categories_schema_v',
   customRules: 'smart_ledger_rules_v1',
+  customFoodRules: 'smart_ledger_food_rules_v1',
   budget: 'smart_ledger_budget_v1',
   transferRedPacketLimit: 'smart_ledger_transfer_red_packet_limit_v1',
   theme: 'smart_ledger_theme_v1',
@@ -145,6 +147,15 @@ export function loadCustomRules(): CategoryRule[] {
 
 export function saveCustomRules(rules: CategoryRule[]): void {
   safeWriteJson(STORAGE_KEYS.customRules, rules);
+}
+
+export function loadCustomFoodRules(): CustomFoodRule[] {
+  return safeReadJson<CustomFoodRule[]>(STORAGE_KEYS.customFoodRules, []);
+}
+
+export function saveCustomFoodRules(rules: CustomFoodRule[]): void {
+  void idbSet(STORAGE_KEYS.customFoodRules, rules);
+  safeWriteJson(STORAGE_KEYS.customFoodRules, rules);
 }
 
 export function loadMonthlyBudget(): number {

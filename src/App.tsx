@@ -540,6 +540,7 @@ export function App() {
               <StatsView
                 transactions={store.transactions}
                 categories={store.categories}
+                customFoodRules={store.customFoodRules}
                 selectedMonth={selectedMonth}
                 onChangeMonth={setSelectedMonth}
                 monthlyBudget={store.monthlyBudget}
@@ -549,6 +550,14 @@ export function App() {
                 }}
                 privacyHidden={store.walletPrivacyHidden}
                 onTogglePrivacy={store.toggleWalletPrivacy}
+                onAddFoodRule={(kw, varietyId, varietyLabel, emoji) => {
+                  const created = store.addCustomFoodRule(kw, varietyId, varietyLabel, emoji);
+                  if (created) {
+                    showToast(`已添加饮食规则：「${kw}」→ ${emoji}${varietyLabel}`);
+                  }
+                }}
+                onToggleFoodRule={store.toggleCustomFoodRule}
+                onDeleteFoodRule={store.deleteCustomFoodRule}
                 onJumpToCategory={(catId) => {
                   setCategoryFilter(catId);
                   setActiveTab('ledger');

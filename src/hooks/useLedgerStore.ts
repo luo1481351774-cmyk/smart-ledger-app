@@ -4,6 +4,7 @@ import {
   BankLatestBalance,
   Category,
   CategoryRule,
+  CustomFoodRule,
   ExistingRefundOffset,
   ImportHistoryEntry,
   LedgerDataBackup,
@@ -20,6 +21,7 @@ import {
 } from '../utils/categorizer';
 import {
   loadCategories,
+  loadCustomFoodRules,
   loadCustomRules,
   loadImportHistory,
   loadImportHistoryFromIdb,
@@ -35,6 +37,7 @@ import {
   loadWalletTransfers,
   loadWalletTransfersFromIdb,
   saveCategories,
+  saveCustomFoodRules,
   saveCustomRules,
   saveImportHistory,
   saveMonthlyBudget,
@@ -77,6 +80,9 @@ export function useLedgerStore() {
   const [transactions, setTransactions] = useState<Transaction[]>(() => loadTransactions());
   const [categories, setCategories] = useState<Category[]>(() => loadCategories());
   const [customRules, setCustomRules] = useState<CategoryRule[]>(() => loadCustomRules());
+  const [customFoodRules, setCustomFoodRules] = useState<CustomFoodRule[]>(() =>
+    loadCustomFoodRules()
+  );
   const [monthlyBudget, setMonthlyBudgetState] = useState<number>(() => loadMonthlyBudget());
   const [transferRedPacketLimit, setTransferRedPacketLimitState] = useState<number>(() =>
     loadTransferRedPacketLimit()
@@ -150,6 +156,9 @@ export function useLedgerStore() {
             }
             if (Array.isArray(nativeBackup.customRules)) {
               setCustomRules(nativeBackup.customRules);
+            }
+            if (Array.isArray(nativeBackup.customFoodRules)) {
+              setCustomFoodRules(nativeBackup.customFoodRules);
             }
             if (typeof nativeBackup.monthlyBudget === 'number') {
               setMonthlyBudgetState(nativeBackup.monthlyBudget);
@@ -243,6 +252,7 @@ export function useLedgerStore() {
 
   useEffect(() => saveCategories(categories), [categories]);
   useEffect(() => saveCustomRules(customRules), [customRules]);
+  useEffect(() => saveCustomFoodRules(customFoodRules), [customFoodRules]);
   useEffect(() => saveMonthlyBudget(monthlyBudget), [monthlyBudget]);
   useEffect(
     () => saveTransferRedPacketLimit(transferRedPacketLimit),
@@ -592,6 +602,52 @@ export function useLedgerStore() {
     setCustomRules((prev) => prev.filter((r) => r.id !== id));
   }, []);
 
+  const addCustomFoodRule = useCallback(
+    (keyword: string, varietyId: string, varietyLabel: string, emoji: string) => {
+      const cleanedKw = keyword.trim();
+      const cleanedLabel = varietyLabel.trim();
+      if (!cleanedKw || !cleanedLabel) return null;
+      const created: CustomFoodRule = {
+        id: createUniqueId('foodrule'),
+        keyword: cleanedKw,
+        varietyId: varietyId.trim() || createUniqueId('custom_food'),
+        varietyLabel: cleanedLabel,
+        emoji: emoji.trim() || '🍽️',
+        enabled: true,
+        createdAt: new Date().toISOString(),
+      };
+      setCustomFoodRules((prev) => {
+        const existingIdx = prev.findIndex(
+          (r) => r.keyword.toLowerCase() === cleanedKw.toLowerCase()
+        );
+        if (existingIdx >= 0) {
+          const next = [...prev];
+          next[existingIdx] = {
+            ...next[existingIdx],
+            varietyId: created.varietyId,
+            varietyLabel: created.varietyLabel,
+            emoji: created.emoji,
+            enabled: true,
+          };
+          return next;
+        }
+        return [created, ...prev];
+      });
+      return created;
+    },
+    []
+  );
+
+  const toggleCustomFoodRule = useCallback((id: string) => {
+    setCustomFoodRules((prev) =>
+      prev.map((r) => (r.id === id ? { ...r, enabled: !r.enabled } : r))
+    );
+  }, []);
+
+  const deleteCustomFoodRule = useCallback((id: string) => {
+    setCustomFoodRules((prev) => prev.filter((r) => r.id !== id));
+  }, []);
+
   /**
    * 按当前规则重新智能归类已导入账单（默认只重算未确认/非手动修改的，或全部已导入账单）
    */
@@ -914,6 +970,7 @@ export function useLedgerStore() {
       transactions,
       categories,
       customRules,
+      customFoodRules,
       monthlyBudget,
       importHistory,
       walletAccounts,
@@ -926,6 +983,7 @@ export function useLedgerStore() {
     transactions,
     categories,
     customRules,
+    customFoodRules,
     monthlyBudget,
     importHistory,
     walletAccounts,
@@ -969,6 +1027,9 @@ export function useLedgerStore() {
     if (Array.isArray(backup.customRules)) {
       setCustomRules(backup.customRules);
     }
+    if (Array.isArray(backup.customFoodRules)) {
+      setCustomFoodRules(backup.customFoodRules);
+    }
     if (typeof backup.monthlyBudget === 'number') {
       setMonthlyBudgetState(backup.monthlyBudget);
     }
@@ -1011,6 +1072,7 @@ export function useLedgerStore() {
     transactions,
     categories,
     customRules,
+    customFoodRules,
     monthlyBudget,
     transferRedPacketLimit,
     themeMode,
@@ -1036,6 +1098,9 @@ export function useLedgerStore() {
     updateCustomRule,
     toggleCustomRule,
     deleteCustomRule,
+    addCustomFoodRule,
+    toggleCustomFoodRule,
+    deleteCustomFoodRule,
     recategorizeImportedTransactions,
     addCategory,
     updateCategory,

@@ -397,12 +397,17 @@ export async function testVisionAIConnection(config: VisionAIConfig): Promise<st
 /**
  * 浏览器端高清预处理截图：
  * - 普通手机截图：保持高清宽度（<=1280px），JPEG 0.90 清晰压缩
- * - 超长滚动截图（如拼多多/淘宝长图，高 > 2200px）：自动按 1600px 分段 + 240px 重叠区切片，
- *   彻底解决长图被整体压糊、小字看不清以及订单卡片被腰斩的问题！
+/**
+ * 图片预处理：
+ * - 普通手机单屏截图（高宽比 <= 2.8，如 1080×2400 / 1260×2800）：严格保持一整张完整画面，
+ *   绝不误切导致顶部商品名与底部「实付款」总价被割裂！
+ * - 真正的超长滚动长截图（高宽比 > 2.8 且缩放后高度 > 2600px）：自动按 1600px 分段 + 280px 重叠区切片，
+ *   解决超长图被整体压糊、小字看不清以及订单卡片被腰斩的问题。
  */
 async function prepareImageSlicesForVision(
   file: File,
-  maxWidth = 1280
+  maxWidth = 1280,
+  options: { forceWhole?: boolean } = {}
 ): Promise<Array<{ dataUrl: string; sliceLabel: string }>> {
   const objectUrl = URL.createObjectURL(file);
   try {
@@ -410,14 +415,25 @@ async function prepareImageSlicesForVision(
       const img = new Image();
       img.onerror = () => reject(new Error('图片格式不支持或文件损坏'));
       img.onload = () => {
-        const scale = Math.min(1, maxWidth / Math.max(1, img.width));
+        const aspectRatio = img.height / Math.max(1, img.width);
+        const shouldSlice =
+          !options.forceWhole && aspectRatio > 2.8 && img.height * Math.min(1, maxWidth / Math.max(1, img.width)) > 2600;
+
+        const maxSingleHeight = options.forceWhole ? 2600 : 2400;
+        const scale = shouldSlice
+          ? Math.min(1, maxWidth / Math.max(1, img.width))
+          : Math.min(
+              1,
+              maxWidth / Math.max(1, img.width),
+              maxSingleHeight / Math.max(1, img.height)
+            );
         const targetW = Math.max(1, Math.round(img.width * scale));
         const targetH = Math.max(1, Math.round(img.height * scale));
 
         const slices: Array<{ dataUrl: string; sliceLabel: string }> = [];
         const canvas = document.createElement('canvas');
         try {
-          if (targetH <= 2200) {
+          if (!shouldSlice) {
             canvas.width = targetW;
             canvas.height = targetH;
             const ctx = canvas.getContext('2d');
@@ -435,9 +451,9 @@ async function prepareImageSlicesForVision(
               sliceLabel: file.name,
             });
           } else {
-            // 超长截图自动高清切片（每段 1600px，重叠 240px 防止订单被切断，最多 8 段）
+            // 超长滚动截图自动高清切片（每段 1600px，重叠 280px 防止订单被切断，最多 8 段）
             const sliceH = 1600;
-            const overlap = 240;
+            const overlap = 280;
             const step = sliceH - overlap;
             const maxSlices = 8;
             let yDst = 0;
@@ -477,6 +493,151 @@ async function prepareImageSlicesForVision(
   }
 }
 
+const ORDER_FEE_ITEM_RE =
+  /^(?:打包费|包装费|餐盒费|配送费|基础配送费|跑腿费|运费|快递费|服务费|保价费|加急费|夜间配送费|商品小计|小计|优惠|总优惠|满减)(?:\s*[(（].*[)）])?$/i;
+
+const ORDER_SUMMARY_NAME_RE =
+  /^(?:实付款|实付|合计|总计|应付|支付金额|订单总价|全部商品|商品合计|订单金额|外卖订单|闪购订单|订单实付|总实付)$/i;
+
+function normalizeShopKey(shop?: string): string {
+  return (shop || '')
+    .replace(/[(（][^()（）]*[)）]/g, '')
+    .replace(/[\s·\-_/]+/g, '')
+    .toLowerCase();
+}
+
+function joinUniqueNames(names: string[], maxLen = 60): string {
+  const seen = new Set<string>();
+  const picked: string[] = [];
+  for (const raw of names) {
+    const clean = raw.trim();
+    if (!clean || ORDER_FEE_ITEM_RE.test(clean) || ORDER_SUMMARY_NAME_RE.test(clean)) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    picked.push(clean);
+  }
+  return picked.join('+').slice(0, maxLen);
+}
+
+/**
+ * 兜底纠偏：当视觉模型把「同一笔外卖/闪购/电商订单详情页」拆成多条单品 + 打包费/实付款总计时，
+ * 自动合并为 1 笔按「实付款总和」计价的完整订单，防止导入或账单匹配失败。
+ */
+function collapseSingleOrderExtractedOrders(
+  realItems: ExtractedOrder[],
+  feeItems: Array<{ name: string; amount: number; shopName?: string }>
+): ExtractedOrder[] {
+  if (realItems.length === 0) return [];
+  const feeSum = feeItems.reduce((acc, f) => acc + f.amount, 0);
+
+  const distinctShops = new Set(
+    realItems.map((o) => normalizeShopKey(o.shopName)).filter(Boolean)
+  );
+  const commonShop = realItems.find((o) => o.shopName)?.shopName || feeItems.find((f) => f.shopName)?.shopName;
+  const commonDate = realItems.find((o) => o.orderDate)?.orderDate;
+
+  // 情况 A：AI 同时输出了每个子商品 + 底部「实付款」总价项
+  if (realItems.length >= 2) {
+    let maxIdx = 0;
+    for (let i = 1; i < realItems.length; i++) {
+      if (realItems[i].amount > realItems[maxIdx].amount) maxIdx = i;
+    }
+    const maxItem = realItems[maxIdx];
+    const others = realItems.filter((_, idx) => idx !== maxIdx);
+    const othersSum = others.reduce((acc, o) => acc + o.amount, 0);
+    const isMaxSummaryLike =
+      ORDER_SUMMARY_NAME_RE.test(maxItem.productName) ||
+      (Boolean(commonShop) &&
+        normalizeShopKey(maxItem.productName) === normalizeShopKey(commonShop));
+    const singleShopScope = distinctShops.size <= 1 || isMaxSummaryLike;
+
+    if (singleShopScope && (others.length >= 2 || feeItems.length >= 1)) {
+      const exactWithFees = Math.abs(othersSum + feeSum - maxItem.amount) <= 0.06;
+      const exactWithoutFees = Math.abs(othersSum - maxItem.amount) <= 0.06;
+      const summaryPlusSmallFee =
+        isMaxSummaryLike &&
+        maxItem.amount >= othersSum - 0.05 &&
+        maxItem.amount - othersSum <= 15;
+
+      if (exactWithFees || exactWithoutFees || summaryPlusSmallFee) {
+        const mergedProduct =
+          joinUniqueNames(others.map((o) => o.productName)) || maxItem.productName;
+        return [
+          {
+            ...maxItem,
+            productName: mergedProduct,
+            shopName: commonShop || maxItem.shopName,
+            orderDate: maxItem.orderDate || commonDate,
+          },
+        ];
+      }
+    }
+  }
+
+  // 情况 B：AI 拆出了单品并把「打包费/配送费/餐盒费」也列了出来（此类费用只存在于单笔订单详情页），但漏了总计行
+  if (feeItems.length >= 1 && distinctShops.size <= 1) {
+    const totalAmount =
+      Math.round((realItems.reduce((acc, o) => acc + o.amount, 0) + feeSum) * 100) / 100;
+    const mergedProduct = joinUniqueNames(realItems.map((o) => o.productName)) || realItems[0].productName;
+    return [
+      {
+        ...realItems[0],
+        productName: mergedProduct,
+        shopName: commonShop,
+        amount: totalAmount,
+        orderDate: commonDate,
+      },
+    ];
+  }
+
+  return realItems;
+}
+
+function collapseFrameOrdersWithTargetHints(
+  frameOrders: ExtractedOrder[],
+  targetHints?: VisionTargetHint[]
+): ExtractedOrder[] {
+  if (!targetHints || targetHints.length === 0 || frameOrders.length < 2) {
+    return frameOrders;
+  }
+  // 只要已有任意一条单品精确命中待补全金额，就说明这是多笔独立订单列表，不做合并
+  const anyIndividualHit = frameOrders.some((ord) =>
+    targetHints.some((h) => Math.abs(h.amount - ord.amount) <= 0.02)
+  );
+  if (anyIndividualHit) return frameOrders;
+
+  const distinctShops = new Set(
+    frameOrders.map((o) => normalizeShopKey(o.shopName)).filter(Boolean)
+  );
+  if (distinctShops.size > 1) return frameOrders;
+
+  const subSum =
+    Math.round(frameOrders.reduce((acc, o) => acc + o.amount, 0) * 100) / 100;
+
+  // 优先找金额恰好等于各单品总和的待补全账单；若仅聚焦单笔待补全账单且差额在合理打包/配送费范围（<=12元）内亦自动归并
+  let matchedHint = targetHints.find((h) => Math.abs(h.amount - subSum) <= 0.05);
+  if (!matchedHint && targetHints.length === 1) {
+    const only = targetHints[0];
+    if (only.amount >= subSum - 0.05 && only.amount - subSum <= 12) {
+      matchedHint = only;
+    }
+  }
+  if (!matchedHint) return frameOrders;
+
+  const mergedProduct =
+    joinUniqueNames(frameOrders.map((o) => o.productName)) || frameOrders[0].productName;
+  return [
+    {
+      ...frameOrders[0],
+      productName: mergedProduct,
+      shopName: frameOrders.find((o) => o.shopName)?.shopName,
+      amount: matchedHint.amount,
+      orderDate: frameOrders.find((o) => o.orderDate)?.orderDate || matchedHint.date,
+    },
+  ];
+}
+
 export function parseJsonOrdersFromAIContent(
   content: string,
   fileName: string
@@ -506,6 +667,7 @@ export function parseJsonOrdersFromAIContent(
     : [];
 
   const results: ExtractedOrder[] = [];
+  const feeItems: Array<{ name: string; amount: number; shopName?: string }> = [];
   let ignoredRefundCount = 0;
 
   for (let i = 0; i < list.length; i++) {
@@ -535,6 +697,10 @@ export function parseJsonOrdersFromAIContent(
     }
 
     if (productName && amount > 0) {
+      if (ORDER_FEE_ITEM_RE.test(productName)) {
+        feeItems.push({ name: productName, amount, shopName });
+        continue;
+      }
       results.push({
         id: `ai_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`,
         productName: productName.slice(0, 60),
@@ -545,18 +711,30 @@ export function parseJsonOrdersFromAIContent(
       });
     }
   }
-  return { orders: results, ignoredRefundCount };
+  return {
+    orders: collapseSingleOrderExtractedOrders(results, feeItems),
+    ignoredRefundCount,
+  };
 }
 
-const VISION_SYSTEM_PROMPT = `你是一个精通中国主流电商（拼多多、淘宝、天猫、京东、抖音商城、美团）手机订单截图与录屏画面的高精度信息提取专家。
+const VISION_SYSTEM_PROMPT = `你是一个精通中国主流电商与外卖平台（美团外卖、美团闪购、饿了么、拼多多、淘宝、天猫、京东、抖音商城、盒马）手机订单截图与录屏画面的高精度信息提取专家。
 请提取画面中所有【正常成交且未退款】订单的商品信息，严格返回纯 JSON 数组（不要任何额外解释文字或 Markdown 注释）。
-核心提取规则：
-1. productName: string（完整具体的商品名称，务必保留核心品类词如外套、纯棉男袜、魔芋爽、洗发水、手机壳、猫粮等；合并下单的多件商品可用「+」拼接；剔除“交易成功/申请售后/再次购买/先用后付/0元下单”等界面按钮词）
+
+【单笔订单详情页合并规则 — 极其重要，务必严格遵守！】
+- 如果整张截图是【同一笔订单的详情页】（典型特征：顶部显示「订单已送达 / 订单已完成 / 待收货 / 交易成功」或只有一家店铺标题如美团闪购/7-Eleven/外卖店铺，中间列出多件商品、每件右侧可能各自标有「实付 ¥2.75」「实付 ¥5.2」，底部有「打包费」「配送费」「总优惠」「实付款 ¥11.5」）：
+  - 这整张图只属于 **1 笔订单**！**绝对不要按每件商品拆成多条记录！**
+  - 必须**只输出 1 个 JSON 对象**：
+    - amount 必须严格填最底部的整单总实付金额（例如「实付款 ¥11.5」就填 11.5），绝不要填单个商品的实付价，也绝不要把打包费/配送费单独输出为一条记录！
+    - productName 把这笔订单内的所有商品名用「+」拼接（例如「芝士蜂蜜芥末鸡肉元气堡+火腿扒元气堡+山珍五菌卤肉饭」），不要把「打包费」「配送费」写进商品名。
+- 只有当截图是【多笔独立订单的列表页】（每个订单卡片各自有独立店铺/订单状态和独立合计实付金额）时，才分别输出多条记录。
+
+核心字段规则：
+1. productName: string（完整具体的商品名称，务必保留核心品类词如元气堡、卤肉饭、外套、纯棉男袜、洗发水、手机壳等；同一笔订单的多件商品必须用「+」拼接；剔除“交易成功/申请售后/再次购买/加入购物车/先用后付/0元下单”等按钮词）
 2. shopName: string（店铺名，看不清可填空字符串 ""）
-3. amount: number（该笔订单的实际支付金额/实付款/待付款，纯数字最多两位小数；特别注意：拼多多「先用后付/0元下单」订单请提取旁边的真实商品实付金额，绝不要填 0；也不要把划掉的原价或单件价当成订单实付总价）
+3. amount: number（该笔订单的整单实际支付总金额/实付款，纯数字最多两位小数；拼多多「先用后付/0元下单」提取真实实付总价绝不填 0；绝不要取划掉的原价或单件商品分摊价）
 4. orderDate: string（下单或付款日期，格式 YYYY-MM-DD；如果画面只写了「12月24日」可按当前年份补全；若完全无日期则填空字符串 ""）
-5. status: string（订单状态文字，如「交易成功」「已签收」「退款成功」「已退款」「交易关闭」等）
-6. isRefunded: boolean（极其重要！请仔细检查每笔订单右上角或底部的状态文字：如果显示「退款成功」「已退款」「全额退款」「退货退款」「仅退款」「退款中」「售后完成」「交易关闭」「已取消」「拼单失败」，必须将 isRefunded 设为 true 或直接跳过不输出！注意：不要把商品下面的服务保障标签「极速退款」「退货包运费」误判成已退款）
+5. status: string（订单状态文字，如「订单已送达」「交易成功」「已签收」「退款成功」「已退款」「交易关闭」等）
+6. isRefunded: boolean（极其重要！请仔细检查每笔订单状态：如果显示「退款成功」「已退款」「全额退款」「退货退款」「仅退款」「退款中」「售后完成」「交易关闭」「已取消」「拼单失败」，必须将 isRefunded 设为 true 或直接跳过不输出！注意：不要把服务保障标签「坏必赔」「极速退款」「退货包运费」误判成已退款）
 
 如果画面中没有任何有效未退款订单（如纯桌面/过渡动画/全部为已退款订单），返回空数组 []。`;
 
@@ -783,7 +961,7 @@ function isTextOnlyModel(config: VisionAIConfig): boolean {
 
 function buildVisionUserPrompt(targetHints?: VisionTargetHint[]): string {
   const base =
-    '请提取这张电商订单截图/录屏画面中的所有【正常未退款】订单（商品名称、店铺名、实付金额、日期、订单状态），若某笔订单显示已退款/退款成功/交易关闭/已取消请直接忽略或标记 isRefunded: true，严格按 JSON 数组输出。';
+    '请提取这张订单截图/录屏画面中的所有【正常未退款】订单（商品名称、店铺名、整单实付总金额、日期、订单状态）。注意：如果整张图是同一笔外卖/闪购/电商订单详情页（里面包含多件单品及各自单价，底部有打包费/配送费/实付款总价），请务必合并成 1 条订单，amount 取底部「实付款」总和，不要按单品拆成多条！若显示已退款/交易关闭/已取消请直接忽略，严格按 JSON 数组输出。';
   if (!targetHints || targetHints.length === 0) {
     return base;
   }
@@ -876,7 +1054,11 @@ async function recognizeSingleFrameWithVisionAI(
     ? rawContent.map((part) => part.text || '').join('\n')
     : String(rawContent || '');
 
-  return parseJsonOrdersFromAIContent(textContent, label);
+  const parsed = parseJsonOrdersFromAIContent(textContent, label);
+  return {
+    orders: collapseFrameOrdersWithTargetHints(parsed.orders, options.targetHints),
+    ignoredRefundCount: parsed.ignoredRefundCount,
+  };
 }
 
 /**
@@ -1775,27 +1957,30 @@ export interface QuickAddVisionBill {
   categoryId: string;
 }
 
-const QUICK_ADD_VISION_SYSTEM_PROMPT = `你是中国记账软件「轻账」的支付截图识别助手。用户会上传微信支付/支付宝/银行卡付款凭证、美团/淘宝/拼多多/京东订单页或线下消费小票截图。
+const QUICK_ADD_VISION_SYSTEM_PROMPT = `你是中国记账软件「轻账」的支付截图识别助手。用户会上传微信支付/支付宝/银行卡付款凭证、美团外卖/闪购/饿了么/淘宝/拼多多/京东订单详情页或线下消费小票截图。
 请精确提取截图中的记账信息，严格仅输出一个纯 JSON 对象（不要任何 Markdown 代码块或多余文字）：
 {
   "bills": [
     {
       "type": "expense 或 income（消费/付款填 expense；收款/红包收入/工资/返现填 income）",
-      "amount": 32.5,
+      "amount": 11.5,
       "merchant": "商户名或对方名称，可留空",
-      "product": "具体商品名或消费内容，尽量简洁明确",
+      "product": "具体商品名或消费内容；同一笔订单多件商品用「+」拼接",
       "date": "YYYY-MM-DD（截图有明确日期则填，若只有月日如 12-27 则补全年份，无日期留空）",
       "time": "HH:mm（截图有则填，无则留空）",
-      "source": "wechat | alipay | bank | manual（微信支付填 wechat，支付宝填 alipay，银行卡/云闪付填 bank，小票或无法判断填 manual）",
+      "source": "wechat | alipay | bank | manual（微信支付填 wechat，支付宝填 alipay，银行卡/云闪付填 bank，外卖订单页/小票或无法判断填 manual）",
       "bankName": "仅当 source 为 bank 且可识别具体银行名（如 招商银行/工商银行）时填写",
       "categoryId": "从用户提供的分类列表中选择最精准的 categoryId"
     }
   ]
 }
-规则：
-1. amount 必须是正数实付金额（优先「实付/实付款/付款金额」，不要取原价或优惠金额）。
-2. 若截图明确标注「已退款 / 退款成功 / 交易关闭 / 已取消」，忽略该条不要输出。
-3. 一张图通常只有 1 笔支付，若截图为多笔订单列表可全部提取。`;
+规则（极其重要）：
+1. 【单笔订单详情页严禁拆分】：如果截图是同一笔外卖/闪购/超市/电商订单详情页或购物小票（里面列出多件食物/商品，每件旁边可能写着「实付 ¥2.75」「实付 ¥5.2」，底部有「打包费 / 配送费 / 总优惠 / 实付款 ¥11.5」），这整张图只是一笔消费！必须只输出 1 条 bill：
+   - amount 必须严格填最底部的整单总实付金额（如 11.5），绝对不要把每件食物拆成多条，也绝对不要把打包费/配送费单独列成一条！
+   - product 把所有商品名用「+」拼接（如「芝士蜂蜜芥末鸡肉元气堡+火腿扒元气堡+山珍五菌卤肉饭」）。
+2. amount 必须是正数实付总金额（优先「实付款 / 合计实付 / 实付金额 / 付款金额」，不要取原价或优惠金额）。
+3. 若截图明确标注「已退款 / 退款成功 / 交易关闭 / 已取消」，忽略该条不要输出（注意「坏必赔 / 极速退款」不是已退款）。
+4. 只有当截图是「多笔独立订单列表」或「账单明细列表」（每行是不同时间/不同商户的独立交易）时，才输出多条 bill。`;
 
 function normalizeQuickAddDate(raw?: string): string | undefined {
   const s = (raw || '').trim();
@@ -1870,6 +2055,7 @@ export function parseQuickAddBillsFromAIContent(
     existingTransactions.length > 0 ? buildLocalLearningIndex(existingTransactions) : undefined;
 
   const results: QuickAddVisionBill[] = [];
+  const feeItems: Array<{ name: string; amount: number; merchant?: string }> = [];
   for (const item of rawList) {
     if (!item || typeof item !== 'object') continue;
     const rec = item as Record<string, unknown>;
@@ -1887,10 +2073,14 @@ export function parseQuickAddBillsFromAIContent(
       String(rec.type || '').toLowerCase() === 'income' ? 'income' : 'expense';
     const merchant = String(rec.merchant || rec.shop || '').trim() || undefined;
     const product = String(rec.product || rec.title || rec.name || rec.note || '').trim() || undefined;
+    if (product && ORDER_FEE_ITEM_RE.test(product)) {
+      feeItems.push({ name: product, amount, merchant });
+      continue;
+    }
     const title =
       merchant && product && !product.includes(merchant)
-        ? `${merchant} · ${product}`.slice(0, 40)
-        : (product || merchant || (type === 'income' ? '截图收入' : '截图消费')).slice(0, 40);
+        ? `${merchant} · ${product}`.slice(0, 48)
+        : (product || merchant || (type === 'income' ? '截图收入' : '截图消费')).slice(0, 48);
 
     const date = normalizeQuickAddDate(String(rec.date || ''));
     const rawTime = String(rec.time || '').trim();
@@ -1935,6 +2125,91 @@ export function parseQuickAddBillsFromAIContent(
     });
   }
 
+  // 兜底合并：防止小模型把同一笔外卖/闪购/小票详情页拆成多件单品 + 打包费/实付款总计
+  const expenseBills = results.filter((b) => b.type === 'expense');
+  if (expenseBills.length === results.length && results.length > 0) {
+    const feeSum = feeItems.reduce((acc, f) => acc + f.amount, 0);
+    const distinctMerchants = new Set(
+      results.map((b) => normalizeShopKey(b.merchant)).filter(Boolean)
+    );
+    const commonMerchant =
+      results.find((b) => b.merchant)?.merchant || feeItems.find((f) => f.merchant)?.merchant;
+    const commonDate = results.find((b) => b.date)?.date;
+    const commonTime = results.find((b) => b.time)?.time;
+
+    const buildMergedBill = (
+      targetAmount: number,
+      itemBills: QuickAddVisionBill[],
+      anchor: QuickAddVisionBill
+    ): QuickAddVisionBill => {
+      const mergedProduct =
+        joinUniqueNames(itemBills.map((b) => b.product || b.title), 60) || anchor.product;
+      const mergedTitle =
+        commonMerchant && mergedProduct && !mergedProduct.includes(commonMerchant)
+          ? `${commonMerchant} · ${mergedProduct}`.slice(0, 48)
+          : (mergedProduct || commonMerchant || anchor.title).slice(0, 48);
+      const localCat = categorizeTransaction(
+        {
+          type: 'expense',
+          amount: targetAmount,
+          merchant: commonMerchant,
+          product: mergedProduct,
+          note: mergedTitle,
+        },
+        customRules,
+        categories,
+        learningIndex
+      );
+      const finalCatId =
+        localCat.categoryId !== 'other_expense' && localCat.confidence !== 'low'
+          ? localCat.categoryId
+          : itemBills[0]?.categoryId || anchor.categoryId;
+      return {
+        ...anchor,
+        amount: Math.round(targetAmount * 100) / 100,
+        merchant: commonMerchant,
+        product: mergedProduct,
+        title: mergedTitle,
+        date: anchor.date || commonDate,
+        time: anchor.time || commonTime,
+        categoryId: finalCatId,
+      };
+    };
+
+    if (results.length >= 2) {
+      let maxIdx = 0;
+      for (let i = 1; i < results.length; i++) {
+        if (results[i].amount > results[maxIdx].amount) maxIdx = i;
+      }
+      const maxBill = results[maxIdx];
+      const others = results.filter((_, idx) => idx !== maxIdx);
+      const othersSum = others.reduce((acc, b) => acc + b.amount, 0);
+      const maxLabel = maxBill.product || maxBill.title;
+      const isMaxSummaryLike =
+        ORDER_SUMMARY_NAME_RE.test(maxLabel) ||
+        (Boolean(commonMerchant) &&
+          normalizeShopKey(maxLabel) === normalizeShopKey(commonMerchant));
+      const singleMerchantScope = distinctMerchants.size <= 1 || isMaxSummaryLike;
+
+      if (singleMerchantScope && (others.length >= 2 || feeItems.length >= 1)) {
+        const exactWithFees = Math.abs(othersSum + feeSum - maxBill.amount) <= 0.06;
+        const exactWithoutFees = Math.abs(othersSum - maxBill.amount) <= 0.06;
+        const summaryPlusSmallFee =
+          isMaxSummaryLike &&
+          maxBill.amount >= othersSum - 0.05 &&
+          maxBill.amount - othersSum <= 15;
+        if (exactWithFees || exactWithoutFees || summaryPlusSmallFee) {
+          return [buildMergedBill(maxBill.amount, others, maxBill)];
+        }
+      }
+    }
+
+    if (feeItems.length >= 1 && distinctMerchants.size <= 1) {
+      const totalAmt = results.reduce((acc, b) => acc + b.amount, 0) + feeSum;
+      return [buildMergedBill(totalAmt, results, results[0])];
+    }
+  }
+
   return results;
 }
 
@@ -1957,7 +2232,8 @@ export async function extractQuickAddBillsFromImage(
   }
 
   onProgress?.('正在高清预处理截图...');
-  const slices = await prepareImageSlicesForVision(file, 1280);
+  // 记一笔识图强制保留完整单张图，防止手机长屏截图底部的「实付款」总价被切掉
+  const slices = await prepareImageSlicesForVision(file, 1280, { forceWhole: true });
   const firstSlice = slices[0];
   if (!firstSlice) {
     throw new Error('未能读取图片内容，请重试');

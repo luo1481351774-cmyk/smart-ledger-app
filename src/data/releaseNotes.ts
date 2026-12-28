@@ -5,12 +5,23 @@ export interface ReleaseNoteEntry {
   highlights: string[];
 }
 
-export const APP_VERSION = '1.6.2';
+export const APP_VERSION = '1.6.3';
 
 /** 云端版本公告牌地址（安卓 APK 启动时自动检测此地址，发现新版即弹窗一键下载覆盖升级） */
 export const REMOTE_VERSION_URL = 'https://qingzhang-share.pages.dev/version.json';
 
 export const RELEASE_NOTES: ReleaseNoteEntry[] = [
+  {
+    version: '1.6.3',
+    date: '2026-12-28',
+    title: '轻账 v1.6.3 修复外卖截图拆单、饮食足迹自定义规则与分类规则折叠',
+    highlights: [
+      '修复美团外卖/闪购/便利店单笔订单详情页被按单件食物拆分、漏算打包费导致无法匹配导入的问题：普通手机单屏截图完整保留不再误切，强化双端视觉提示词并加入本地确定性自动合单兜底，严格取底部「实付款」总和并自动拼接所有菜名',
+      '「饮食足迹 · 吃了什么」新增手动自定义食物规则：支持用 | 分隔多关键词归入内置 20 类食物或自建新食物品类与 Emoji，展开「其他餐饮」可直接一键「设规则」教轻账认识它',
+      '饮食识别全面增强：扩充 20 类美食词库（新增食堂简餐与便利店轻食兜底），加入多菜品加权打分与历史店铺/菜品 N-gram 本地自学习能力',
+      '设置页「我的自动分类规则」新增整体一键折叠、默认精简展示 5 条及规则搜索框，规则多了也不再拉长页面',
+    ],
+  },
   {
     version: '1.6.2',
     date: '2026-12-27',

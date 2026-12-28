@@ -17,6 +17,7 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  Search,
   Share2,
   ShieldCheck,
   Smartphone,
@@ -25,6 +26,7 @@ import {
   Trash2,
   Upload,
   Wifi,
+  X,
 } from 'lucide-react';
 import { CategoryIcon } from '../components/CategoryIcon';
 import { AVAILABLE_COLORS, AVAILABLE_ICON_NAMES } from '../data/defaultCategories';
@@ -155,8 +157,11 @@ export const ManageView: React.FC<ManageViewProps> = ({
   const [catListType, setCatListType] = useState<TransactionType>('expense');
   const [showAllCats, setShowAllCats] = useState(false);
 
-  // 新增分类规则状态
+  // 新增分类规则状态与规则列表折叠/搜索状态
   const [showRuleForm, setShowRuleForm] = useState(false);
+  const [rulesCollapsed, setRulesCollapsed] = useState(false);
+  const [showAllCustomRules, setShowAllCustomRules] = useState(false);
+  const [ruleSearchQuery, setRuleSearchQuery] = useState('');
   const [ruleType, setRuleType] = useState<TransactionType>('expense');
   const [ruleKeyword, setRuleKeyword] = useState('');
   const [ruleCategoryId, setRuleCategoryId] = useState('food');
@@ -797,19 +802,42 @@ export const ManageView: React.FC<ManageViewProps> = ({
       {activeSection === 'rules' && (
       <>
       <div className="bg-white dark:bg-[#131620] rounded-[24px] p-4 border border-slate-200/70 dark:border-white/[0.07] space-y-3">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => setRulesCollapsed((v) => !v)}
+            className="flex items-center gap-1.5 text-left cursor-pointer group"
+            title={rulesCollapsed ? '点击展开规则列表' : '点击折叠规则列表'}
+          >
             <Sparkles className="w-4 h-4 text-indigo-500" />
             <h3 className="text-sm font-bold text-slate-900 dark:text-white">
               我的自动分类规则
             </h3>
             <span className="text-[11px] text-slate-400">({customRules.length})</span>
-          </div>
+            {customRules.length > 0 && (
+              <span className="inline-flex items-center gap-0.5 text-[10px] font-medium text-slate-400 group-hover:text-indigo-500">
+                {rulesCollapsed ? (
+                  <>
+                    <span>展开</span>
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  </>
+                ) : (
+                  <>
+                    <span>折叠</span>
+                    <ChevronUp className="w-3.5 h-3.5" />
+                  </>
+                )}
+              </span>
+            )}
+          </button>
 
           <button
             type="button"
-            onClick={() => setShowRuleForm((v) => !v)}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-950 text-[11px] font-semibold cursor-pointer"
+            onClick={() => {
+              setShowRuleForm((v) => !v);
+              setRulesCollapsed(false);
+            }}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-950 text-[11px] font-semibold cursor-pointer shrink-0"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>新增规则</span>
@@ -921,151 +949,241 @@ export const ManageView: React.FC<ManageViewProps> = ({
           </form>
         )}
 
-        {/* 自定义规则列表 */}
+        {/* 自定义规则列表（支持整体折叠 + 默认精简展示 5 条 + 关键词搜索） */}
         {customRules.length === 0 ? (
           <div className="rounded-2xl bg-slate-50 dark:bg-white/[0.03] px-3 py-3 text-xs text-slate-400 leading-relaxed">
             暂无自定义规则。导入账单或修改分类时勾选「记住规则」，或点击上方「新增规则」添加你常去的店名关键词（最高优先级生效）。
           </div>
+        ) : rulesCollapsed ? (
+          <button
+            type="button"
+            onClick={() => setRulesCollapsed(false)}
+            className="w-full rounded-2xl bg-slate-50 dark:bg-white/[0.03] hover:bg-slate-100/80 dark:hover:bg-white/[0.06] px-3.5 py-2.5 text-xs text-slate-500 dark:text-slate-400 flex items-center justify-between cursor-pointer transition-colors"
+          >
+            <span>
+              已折叠 {customRules.length} 条自定义规则（已启用{' '}
+              {customRules.filter((r) => r.enabled).length} 条）
+            </span>
+            <span className="inline-flex items-center gap-0.5 text-indigo-600 dark:text-indigo-400 font-semibold">
+              展开查看
+              <ChevronDown className="w-3.5 h-3.5" />
+            </span>
+          </button>
         ) : (
-          <div className="divide-y divide-slate-100 dark:divide-white/[0.05]">
-            {customRules.map((rule) => {
-              const cat = categoryMap.get(rule.categoryId);
-              const isEditing = editingRuleId === rule.id;
-              const editCats = categories.filter((c) => c.type === editRuleType);
-
-              if (isEditing) {
-                return (
-                  <form
-                    key={rule.id}
-                    onSubmit={handleSaveEditRule}
-                    className="py-2.5 my-1 rounded-2xl bg-slate-50 dark:bg-white/[0.04] px-3 space-y-2 border border-indigo-500/25"
+          <div className="space-y-2">
+            {customRules.length > 5 && (
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={ruleSearchQuery}
+                  onChange={(e) => setRuleSearchQuery(e.target.value)}
+                  placeholder={`在 ${customRules.length} 条规则中搜索关键词或分类...`}
+                  className="w-full bg-slate-50 dark:bg-white/[0.04] border border-slate-200/70 dark:border-white/[0.07] rounded-xl pl-8 pr-7 py-1.5 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-indigo-400"
+                />
+                {ruleSearchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setRuleSearchQuery('')}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 text-slate-400 hover:text-slate-600 cursor-pointer"
+                    aria-label="清空搜索"
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
-                        编辑分类规则
-                      </span>
-                      <div className="inline-flex bg-white dark:bg-white/[0.07] p-0.5 rounded-lg">
-                        {(['expense', 'income'] as TransactionType[]).map((t) => (
-                          <button
-                            key={t}
-                            type="button"
-                            onClick={() => {
-                              setEditRuleType(t);
-                              const first = categories.find((c) => c.type === t);
-                              if (first) setEditRuleCategoryId(first.id);
-                            }}
-                            className={`px-2 py-0.5 text-[10px] font-medium rounded-md cursor-pointer ${
-                              editRuleType === t
-                                ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-950'
-                                : 'text-slate-500'
-                            }`}
-                          >
-                            {t === 'expense' ? '支出' : '收入'}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            )}
+            {(() => {
+              const q = ruleSearchQuery.trim().toLowerCase();
+              const filtered = q
+                ? customRules.filter((r) => {
+                    const catName = categoryMap.get(r.categoryId)?.name || '';
+                    return (
+                      r.keyword.toLowerCase().includes(q) ||
+                      catName.toLowerCase().includes(q)
+                    );
+                  })
+                : customRules;
+              const isShowingAll = showAllCustomRules || Boolean(q) || Boolean(editingRuleId);
+              const displayed = isShowingAll ? filtered : filtered.slice(0, 5);
+              const hiddenCount = filtered.length - displayed.length;
 
-                    <input
-                      type="text"
-                      value={editRuleKeyword}
-                      onChange={(e) => setEditRuleKeyword(e.target.value)}
-                      placeholder="关键词，多个可用 | 分隔"
-                      className="w-full bg-white dark:bg-[#131620] border border-slate-200/80 dark:border-white/[0.08] rounded-xl px-2.5 py-1.5 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-indigo-400"
-                    />
-
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-[11px] text-slate-500 shrink-0">归入</span>
-                      <select
-                        value={editRuleCategoryId}
-                        onChange={(e) => setEditRuleCategoryId(e.target.value)}
-                        className="flex-1 bg-white dark:bg-[#131620] border border-slate-200/80 dark:border-white/[0.08] rounded-xl px-2 py-1.5 text-xs text-slate-900 dark:text-white focus:outline-none"
-                      >
-                        {editCats.map((c) => (
-                          <option key={c.id} value={c.id}>
-                            {c.name}
-                          </option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        onClick={() => setEditingRuleId(null)}
-                        className="px-2.5 py-1.5 rounded-xl bg-white dark:bg-white/[0.08] text-slate-600 dark:text-slate-300 text-[11px] font-medium cursor-pointer"
-                      >
-                        取消
-                      </button>
-                      <button
-                        type="submit"
-                        className="px-3 py-1.5 rounded-xl bg-indigo-600 text-white text-[11px] font-semibold cursor-pointer"
-                      >
-                        保存
-                      </button>
-                    </div>
-                  </form>
+              if (filtered.length === 0) {
+                return (
+                  <div className="rounded-xl bg-slate-50 dark:bg-white/[0.03] px-3 py-2.5 text-xs text-slate-400 text-center">
+                    没有找到包含「{ruleSearchQuery}」的规则
+                  </div>
                 );
               }
 
               return (
-                <div key={rule.id} className="py-2 flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0 flex-1">
-                    <button
-                      type="button"
-                      onClick={() => onToggleRule(rule.id)}
-                      className={`w-8 h-4.5 rounded-full transition-colors relative shrink-0 cursor-pointer ${
-                        rule.enabled ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'
-                      }`}
-                      aria-label={rule.enabled ? '停用规则' : '启用规则'}
-                    >
-                      <span
-                        className={`absolute top-0.5 w-3.5 h-3.5 rounded-full bg-white transition-transform ${
-                          rule.enabled ? 'left-4' : 'left-0.5'
-                        }`}
-                      />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => startEditRule(rule)}
-                      className="min-w-0 text-left flex-1 cursor-pointer group"
-                      title="点击编辑此规则"
-                    >
-                      <div className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors">
-                        {rule.keyword}
-                      </div>
-                      <div className="text-[10px] text-slate-400">
-                        归入{' '}
-                        <span style={{ color: cat?.color || '#64748B' }} className="font-semibold">
-                          {cat?.name || '其他'}
-                        </span>
-                        <span className="ml-1.5 opacity-0 group-hover:opacity-100 transition-opacity text-indigo-500">
-                          点击修改
-                        </span>
-                      </div>
-                    </button>
+                <>
+                  <div className="divide-y divide-slate-100 dark:divide-white/[0.05]">
+                    {displayed.map((rule) => {
+                      const cat = categoryMap.get(rule.categoryId);
+                      const isEditing = editingRuleId === rule.id;
+                      const editCats = categories.filter((c) => c.type === editRuleType);
+
+                      if (isEditing) {
+                        return (
+                          <form
+                            key={rule.id}
+                            onSubmit={handleSaveEditRule}
+                            className="py-2.5 my-1 rounded-2xl bg-slate-50 dark:bg-white/[0.04] px-3 space-y-2 border border-indigo-500/25"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
+                                编辑分类规则
+                              </span>
+                              <div className="inline-flex bg-white dark:bg-white/[0.07] p-0.5 rounded-lg">
+                                {(['expense', 'income'] as TransactionType[]).map((t) => (
+                                  <button
+                                    key={t}
+                                    type="button"
+                                    onClick={() => {
+                                      setEditRuleType(t);
+                                      const first = categories.find((c) => c.type === t);
+                                      if (first) setEditRuleCategoryId(first.id);
+                                    }}
+                                    className={`px-2 py-0.5 text-[10px] font-medium rounded-md cursor-pointer ${
+                                      editRuleType === t
+                                        ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-950'
+                                        : 'text-slate-500'
+                                    }`}
+                                  >
+                                    {t === 'expense' ? '支出' : '收入'}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+
+                            <input
+                              type="text"
+                              value={editRuleKeyword}
+                              onChange={(e) => setEditRuleKeyword(e.target.value)}
+                              placeholder="关键词，多个可用 | 分隔"
+                              className="w-full bg-white dark:bg-[#131620] border border-slate-200/80 dark:border-white/[0.08] rounded-xl px-2.5 py-1.5 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-indigo-400"
+                            />
+
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-[11px] text-slate-500 shrink-0">归入</span>
+                              <select
+                                value={editRuleCategoryId}
+                                onChange={(e) => setEditRuleCategoryId(e.target.value)}
+                                className="flex-1 bg-white dark:bg-[#131620] border border-slate-200/80 dark:border-white/[0.08] rounded-xl px-2 py-1.5 text-xs text-slate-900 dark:text-white focus:outline-none"
+                              >
+                                {editCats.map((c) => (
+                                  <option key={c.id} value={c.id}>
+                                    {c.name}
+                                  </option>
+                                ))}
+                              </select>
+                              <button
+                                type="button"
+                                onClick={() => setEditingRuleId(null)}
+                                className="px-2.5 py-1.5 rounded-xl bg-white dark:bg-white/[0.08] text-slate-600 dark:text-slate-300 text-[11px] font-medium cursor-pointer"
+                              >
+                                取消
+                              </button>
+                              <button
+                                type="submit"
+                                className="px-3 py-1.5 rounded-xl bg-indigo-600 text-white text-[11px] font-semibold cursor-pointer"
+                              >
+                                保存
+                              </button>
+                            </div>
+                          </form>
+                        );
+                      }
+
+                      return (
+                        <div key={rule.id} className="py-2 flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0 flex-1">
+                            <button
+                              type="button"
+                              onClick={() => onToggleRule(rule.id)}
+                              className={`w-8 h-4.5 rounded-full transition-colors relative shrink-0 cursor-pointer ${
+                                rule.enabled ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'
+                              }`}
+                              aria-label={rule.enabled ? '停用规则' : '启用规则'}
+                            >
+                              <span
+                                className={`absolute top-0.5 w-3.5 h-3.5 rounded-full bg-white transition-transform ${
+                                  rule.enabled ? 'left-4' : 'left-0.5'
+                                }`}
+                              />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => startEditRule(rule)}
+                              className="min-w-0 text-left flex-1 cursor-pointer group"
+                              title="点击编辑此规则"
+                            >
+                              <div className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors">
+                                {rule.keyword}
+                              </div>
+                              <div className="text-[10px] text-slate-400">
+                                归入{' '}
+                                <span
+                                  style={{ color: cat?.color || '#64748B' }}
+                                  className="font-semibold"
+                                >
+                                  {cat?.name || '其他'}
+                                </span>
+                                <span className="ml-1.5 opacity-0 group-hover:opacity-100 transition-opacity text-indigo-500">
+                                  点击修改
+                                </span>
+                              </div>
+                            </button>
+                          </div>
+
+                          <div className="flex items-center gap-0.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => startEditRule(rule)}
+                              className="p-1.5 text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 cursor-pointer"
+                              aria-label="编辑规则"
+                              title="编辑规则"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onDeleteRule(rule.id)}
+                              className="p-1.5 text-slate-400 hover:text-red-500 cursor-pointer"
+                              aria-label="删除规则"
+                              title="删除规则"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
 
-                  <div className="flex items-center gap-0.5 shrink-0">
+                  {!q && filtered.length > 5 && (
                     <button
                       type="button"
-                      onClick={() => startEditRule(rule)}
-                      className="p-1.5 text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 cursor-pointer"
-                      aria-label="编辑规则"
-                      title="编辑规则"
+                      onClick={() => setShowAllCustomRules((v) => !v)}
+                      className="w-full py-2 rounded-xl bg-slate-50 dark:bg-white/[0.04] hover:bg-slate-100 dark:hover:bg-white/[0.07] text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 flex items-center justify-center gap-1 cursor-pointer transition-colors"
                     >
-                      <Pencil className="w-3.5 h-3.5" />
+                      {showAllCustomRules ? (
+                        <>
+                          <span>收起规则列表</span>
+                          <ChevronUp className="w-3.5 h-3.5" />
+                        </>
+                      ) : (
+                        <>
+                          <span>展开剩余 {hiddenCount} 条规则（共 {filtered.length} 条）</span>
+                          <ChevronDown className="w-3.5 h-3.5" />
+                        </>
+                      )}
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => onDeleteRule(rule.id)}
-                      className="p-1.5 text-slate-400 hover:text-red-500 cursor-pointer"
-                      aria-label="删除规则"
-                      title="删除规则"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
+                  )}
+                </>
               );
-            })}
+            })()}
           </div>
         )}
 
