@@ -9,10 +9,11 @@ import {
 } from '../data/sampleBills';
 import { CategoryRule, Transaction, WalletAccount } from '../types/ledger';
 import { parseBillArrayBuffer, parseBillRows, parseBillText } from '../utils/billParser';
+import { buildDedupIndex, findDuplicateTransaction } from '../utils/dedupEngine';
 import { computeFoodSummary } from '../utils/foodSummary';
 import { parsePaymentNotification } from '../utils/paymentNotificationParser';
 import { reconstructPdfTableRows } from '../utils/pdfBillParser';
-import { computeWalletSnapshot } from '../utils/walletEngine';
+import { computeAccountStatement, computeWalletSnapshot } from '../utils/walletEngine';
 import { buildLocalLearningIndex, categorizeTransaction } from '../utils/categorizer';
 import {
   extractOrdersFromText,
@@ -1436,5 +1437,242 @@ describe('WeChat Pay & Alipay Bill Parser + Auto-Categorizer', () => {
     ];
     const snap2 = computeWalletSnapshot(recalibrated, txs, '2026-12');
     expect(snap2.byAccountId.get('acc_wechat')?.currentBalance).toBe(988.5);
+  });
+
+  it('computes per-card statement with base balance, delta, per-transaction before/after balances, and internal transfers', () => {
+    const tCal = new Date(2026, 11, 20, 10, 0).getTime();
+    const tOld = new Date(2026, 11, 15, 12, 0).getTime();
+    const t1 = new Date(2026, 11, 22, 12, 0).getTime();
+    const t2 = new Date(2026, 11, 25, 18, 0).getTime();
+
+    const accounts: WalletAccount[] = [
+      {
+        id: 'acc_cmb',
+        name: '招商银行',
+        kind: 'bank',
+        bankName: '招商银行',
+        themeId: 'cmb',
+        baseBalance: 5000,
+        balanceUpdatedAt: tCal,
+        includeInTotal: true,
+        order: 0,
+        createdAt: '2026-12-01T00:00:00Z',
+      },
+      {
+        id: 'acc_wx',
+        name: '微信',
+        kind: 'wechat',
+        themeId: 'wechat',
+        baseBalance: 200,
+        balanceUpdatedAt: tCal,
+        includeInTotal: true,
+        order: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+      },
+    ];
+
+    const txs: Transaction[] = [
+      {
+        id: 'cmb_old',
+        type: 'expense',
+        amount: 300,
+        categoryId: 'food',
+        title: '校准前旧消费',
+        date: '2026-12-15',
+        time: '12:00',
+        timestamp: tOld,
+        source: 'bank',
+        bankName: '招商银行',
+      },
+      {
+        id: 'cmb_1',
+        type: 'expense',
+        amount: 120,
+        categoryId: 'food',
+        title: '超市购物',
+        date: '2026-12-22',
+        time: '12:00',
+        timestamp: t1,
+        source: 'bank',
+        bankName: '招商银行',
+      },
+      {
+        id: 'cmb_2',
+        type: 'income',
+        amount: 500,
+        categoryId: 'bonus',
+        title: '绩效奖金',
+        date: '2026-12-25',
+        time: '18:00',
+        timestamp: t2,
+        source: 'bank',
+        bankName: '招商银行',
+      },
+    ];
+
+    const stmt = computeAccountStatement(accounts[0], accounts, txs, [
+      {
+        id: 'trf_1',
+        fromAccountId: 'acc_cmb',
+        toAccountId: 'acc_wx',
+        amount: 200,
+        date: '2026-12-21',
+        note: '充值微信零钱',
+        createdAt: '2026-12-21T09:00:00.000Z',
+      },
+    ]);
+
+    expect(stmt.baseBalance).toBe(5000);
+    expect(stmt.deltaSinceBase).toBe(380); // -120 + 500
+    expect(stmt.currentBalance).toBe(5380);
+    expect(stmt.totalCount).toBe(4); // 3 txs + 1 transfer
+
+    const row2 = stmt.items.find((i) => i.id === 'cmb_2');
+    const row1 = stmt.items.find((i) => i.id === 'cmb_1');
+    const rowOld = stmt.items.find((i) => i.id === 'cmb_old');
+    const rowTrf = stmt.items.find((i) => i.id === 'trf_1');
+
+    expect(row2?.balanceBefore).toBe(4880);
+    expect(row2?.balanceAfter).toBe(5380);
+    expect(row1?.balanceBefore).toBe(5000);
+    expect(row1?.balanceAfter).toBe(4880);
+    expect(rowOld?.countedInBalance).toBe(false);
+    expect(rowTrf?.entryType).toBe('transfer_out');
+    expect(rowTrf?.title).toContain('微信');
+  });
+
+  it('prevents cross-channel, edited-title, screenshot-vs-CSV, and bank-PDF duplicates without false positives', () => {
+    const existing: Transaction[] = [
+      // 1. 原微信账单（被用户改了商品名并切换支付卡到了招商银行）
+      {
+        id: 'ex_1',
+        type: 'expense',
+        amount: 18.59,
+        categoryId: 'entertainment',
+        title: '法玛斯游戏皮肤',
+        merchant: '拼多多平台商户',
+        date: '2026-12-28',
+        time: '23:07',
+        timestamp: new Date(2026, 11, 28, 23, 7).getTime(),
+        source: 'bank',
+        bankName: '招商银行',
+        externalId: 'WX2026122823070001',
+      },
+      // 2. 通过「+ 识图填单」记入的外卖账单
+      {
+        id: 'ex_2',
+        type: 'expense',
+        amount: 11.5,
+        categoryId: 'food',
+        title: '7-Eleven便利店 · 元气堡+卤肉饭',
+        merchant: '7-Eleven便利店',
+        product: '元气堡+卤肉饭',
+        date: '2026-12-27',
+        time: '22:58',
+        timestamp: new Date(2026, 11, 27, 22, 58).getTime(),
+        source: 'manual',
+      },
+      // 3. 微信消费（后续再导银行 PDF 时应拦截财付通同日同笔代付）
+      {
+        id: 'ex_3',
+        type: 'expense',
+        amount: 12.51,
+        categoryId: 'daily',
+        title: '清风原木有芯卷纸',
+        merchant: '拼多多',
+        date: '2026-12-27',
+        time: '16:41',
+        timestamp: new Date(2026, 11, 27, 16, 41).getTime(),
+        source: 'wechat',
+      },
+      // 4. 早上 08:30 地铁通勤
+      {
+        id: 'ex_4',
+        type: 'expense',
+        amount: 3,
+        categoryId: 'transport',
+        title: '深圳地铁',
+        merchant: '深圳地铁',
+        date: '2026-12-28',
+        time: '08:30',
+        timestamp: new Date(2026, 11, 28, 8, 30).getTime(),
+        source: 'wechat',
+      },
+    ];
+
+    const idx = buildDedupIndex(existing);
+
+    // 1) 同订单号跨渠道重导 -> 必须拦截
+    const d1 = findDuplicateTransaction(
+      {
+        type: 'expense',
+        amount: 18.59,
+        date: '2026-12-28',
+        time: '23:07',
+        source: 'wechat',
+        merchant: '穆勒004号',
+        externalId: 'WX2026122823070001',
+      },
+      idx
+    );
+    expect(d1?.reason).toBe('同订单号');
+
+    // 2) 截图记账 22:58 后再导微信账单 22:59（名称变美团平台商户）-> 必须拦截
+    const d2 = findDuplicateTransaction(
+      {
+        type: 'expense',
+        amount: 11.5,
+        date: '2026-12-27',
+        time: '22:59',
+        source: 'wechat',
+        merchant: '美团平台商户',
+        product: '美团订单',
+      },
+      idx
+    );
+    expect(d2).not.toBeNull();
+
+    // 3) 银行 PDF 无具体时刻(00:00) 财付通代付 12.51 -> 必须拦截
+    const d3 = findDuplicateTransaction(
+      {
+        type: 'expense',
+        amount: 12.51,
+        date: '2026-12-27',
+        time: '00:00',
+        source: 'bank',
+        merchant: '财付通-微信支付',
+      },
+      idx
+    );
+    expect(d3?.reason).toBe('跨账单同笔');
+
+    // 4) 晚上 18:45 再次坐地铁 ¥3.00 -> 相隔 10 小时，绝不能误判重复！
+    const d4 = findDuplicateTransaction(
+      {
+        type: 'expense',
+        amount: 3,
+        date: '2026-12-28',
+        time: '18:45',
+        source: 'wechat',
+        merchant: '深圳地铁',
+      },
+      idx
+    );
+    expect(d4).toBeNull();
+
+    // 5) 双方都有不同官方订单号 -> 即使同分钟同金额也不误判重复
+    const d5 = findDuplicateTransaction(
+      {
+        type: 'expense',
+        amount: 18.59,
+        date: '2026-12-28',
+        time: '23:07',
+        source: 'wechat',
+        merchant: '拼多多平台商户',
+        externalId: 'WX2026122823079999',
+      },
+      idx
+    );
+    expect(d5).toBeNull();
   });
 });

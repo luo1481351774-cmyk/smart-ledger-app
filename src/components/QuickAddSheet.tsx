@@ -21,6 +21,11 @@ import {
   WalletAccount,
 } from '../types/ledger';
 import { getCurrentTimeString, getTodayDateString } from '../utils/format';
+import {
+  addTransactionToDedupIndex,
+  buildDedupIndex,
+  findDuplicateTransaction,
+} from '../utils/dedupEngine';
 import { triggerHaptic } from '../utils/nativeBridge';
 import {
   getAccountDefaultSource,
@@ -146,6 +151,53 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
   const [scanStatus, setScanStatus] = useState<string | null>(null);
   const [scanError, setScanError] = useState<string | null>(null);
   const [scannedBills, setScannedBills] = useState<QuickAddVisionBill[]>([]);
+  const [dupConfirmedKey, setDupConfirmedKey] = useState<string | null>(null);
+
+  const dedupIndex = useMemo(() => buildDedupIndex(transactions), [transactions]);
+
+  const scannedDupFlags = useMemo(() => {
+    const fallbackDate = getTodayDateString();
+    return scannedBills.map((b) =>
+      findDuplicateTransaction(
+        {
+          type: b.type,
+          amount: b.amount,
+          date: b.date || fallbackDate,
+          time: b.time,
+          source: b.source,
+          merchant: b.merchant,
+          product: b.product,
+          title: b.title,
+        },
+        dedupIndex
+      )
+    );
+  }, [scannedBills, dedupIndex]);
+
+  const currentFormAmount = useMemo(() => evaluateExpression(expression), [expression]);
+  const currentFormDup = useMemo(() => {
+    if (currentFormAmount <= 0) return null;
+    return findDuplicateTransaction(
+      {
+        type,
+        amount: currentFormAmount,
+        date,
+        time: recognizedTime || (date === getTodayDateString() ? getCurrentTimeString() : '00:00'),
+        source,
+        title: note.trim(),
+        product: note.trim(),
+      },
+      dedupIndex
+    );
+  }, [currentFormAmount, type, date, recognizedTime, source, note, dedupIndex]);
+
+  const currentDupKey = currentFormDup
+    ? `${type}|${currentFormAmount}|${date}|${note.trim()}`
+    : null;
+
+  useEffect(() => {
+    setDupConfirmedKey(null);
+  }, [currentDupKey]);
 
   const handleSelectWalletAccount = (acc: WalletAccount) => {
     setSelectedAccountId(acc.id);
@@ -304,11 +356,48 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
       }
 
       setScannedBills(bills);
-      applyVisionBillToForm(bills[0]);
+      const firstFreshIdx = bills.findIndex(
+        (b) =>
+          !findDuplicateTransaction(
+            {
+              type: b.type,
+              amount: b.amount,
+              date: b.date || getTodayDateString(),
+              time: b.time,
+              source: b.source,
+              merchant: b.merchant,
+              product: b.product,
+              title: b.title,
+            },
+            dedupIndex
+          )
+      );
+      const dupCount = bills.filter((b) =>
+        Boolean(
+          findDuplicateTransaction(
+            {
+              type: b.type,
+              amount: b.amount,
+              date: b.date || getTodayDateString(),
+              time: b.time,
+              source: b.source,
+              merchant: b.merchant,
+              product: b.product,
+              title: b.title,
+            },
+            dedupIndex
+          )
+        )
+      ).length;
+      applyVisionBillToForm(bills[firstFreshIdx >= 0 ? firstFreshIdx : 0]);
       triggerHaptic('success');
       setScanStatus(
         bills.length === 1
-          ? `已从截图自动填入：¥${bills[0].amount} · ${bills[0].title}`
+          ? dupCount > 0
+            ? `已识别 ¥${bills[0].amount} · ${bills[0].title}（⚠️ 账单中已有疑似重复记录）`
+            : `已从截图自动填入：¥${bills[0].amount} · ${bills[0].title}`
+          : dupCount > 0
+          ? `共识别 ${bills.length} 笔，其中 ${dupCount} 笔与现有账单重复（批量记入将自动跳过重复）`
           : `共识别出 ${bills.length} 笔，已填入第 1 笔（可点选切换或一键全部记入）`
       );
     } catch (err) {
@@ -341,7 +430,11 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
 
     const nowMs = Date.now();
     const chosenAcc = sortedAccounts.find((a) => a.id === selectedAccountId);
-    const batch: Array<Omit<Transaction, 'id'>> = scannedBills.map((b, idx) => {
+    const localIndex = buildDedupIndex(transactions);
+    const batch: Array<Omit<Transaction, 'id'>> = [];
+    let skippedDupCount = 0;
+
+    scannedBills.forEach((b, idx) => {
       const dStr = b.date || fallbackDate;
       const tStr = b.time || fallbackTime;
       const [y, m, d] = dStr.split('-').map(Number);
@@ -355,7 +448,28 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
           : finalSource === 'bank'
           ? b.bankName
           : undefined;
-      return {
+
+      if (
+        findDuplicateTransaction(
+          {
+            type: b.type,
+            amount: b.amount,
+            date: dStr,
+            time: b.time,
+            timestamp: Number.isFinite(ts) ? ts : nowMs,
+            source: finalSource,
+            merchant: b.merchant,
+            product: b.product,
+            title: b.title,
+          },
+          localIndex
+        )
+      ) {
+        skippedDupCount++;
+        return;
+      }
+
+      const item: Omit<Transaction, 'id'> = {
         type: b.type,
         amount: b.amount,
         categoryId: b.categoryId,
@@ -372,7 +486,14 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
         bankName: finalBankName,
         matchReason: 'ai_classified',
       };
+      batch.push(item);
+      addTransactionToDedupIndex(localIndex, { ...item, id: `tmp_scan_${idx}` });
     });
+
+    if (batch.length === 0) {
+      onNotify?.(`识别到的 ${skippedDupCount} 笔均已存在于账单中，已自动跳过防重`);
+      return;
+    }
 
     if (onSaveBatch) {
       onSaveBatch(batch);
@@ -385,7 +506,11 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
     setDate(getTodayDateString());
     setScannedBills([]);
     setScanStatus(null);
-    onNotify?.(`已通过截图一键记入 ${batch.length} 笔账单`);
+    onNotify?.(
+      skippedDupCount > 0
+        ? `已记入 ${batch.length} 笔新账单（自动跳过 ${skippedDupCount} 笔重复）`
+        : `已通过截图一键记入 ${batch.length} 笔账单`
+    );
     onClose();
   };
 
@@ -396,6 +521,16 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
       return;
     }
     if (computed <= 0 || !activeCategory) return;
+
+    // 检测到与现有账单疑似重复时，先提示确认，防止误点双份记入
+    if (currentFormDup && currentDupKey && dupConfirmedKey !== currentDupKey) {
+      setDupConfirmedKey(currentDupKey);
+      triggerHaptic('light');
+      onNotify?.(
+        `疑似与已有账单「${currentFormDup.matched.title}」重复（${currentFormDup.reason}），再点一次保存可强制记入`
+      );
+      return;
+    }
 
     const nowMs = Date.now();
     const isCurrentMoment = !recognizedTime && date === getTodayDateString();
@@ -526,32 +661,52 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
                 {scannedBills.length > 1 && (
                   <div className="flex items-center justify-between gap-2 pt-0.5">
                     <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
-                      {scannedBills.map((b, idx) => (
-                        <button
-                          key={`${b.title}_${b.amount}_${idx}`}
-                          type="button"
-                          onClick={() => applyVisionBillToForm(b)}
-                          className={`px-2 py-0.5 rounded-lg text-[10px] font-semibold shrink-0 cursor-pointer ${
-                            note === b.title && expression === String(b.amount)
-                              ? 'bg-violet-600 text-white'
-                              : 'bg-white/80 dark:bg-white/[0.08] text-slate-700 dark:text-slate-200'
-                          }`}
-                        >
-                          {b.title.slice(0, 8)} ¥{b.amount}
-                        </button>
-                      ))}
+                      {scannedBills.map((b, idx) => {
+                        const isDup = Boolean(scannedDupFlags[idx]);
+                        return (
+                          <button
+                            key={`${b.title}_${b.amount}_${idx}`}
+                            type="button"
+                            onClick={() => applyVisionBillToForm(b)}
+                            className={`px-2 py-0.5 rounded-lg text-[10px] font-semibold shrink-0 cursor-pointer ${
+                              note === b.title && expression === String(b.amount)
+                                ? 'bg-violet-600 text-white'
+                                : isDup
+                                ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 line-through'
+                                : 'bg-white/80 dark:bg-white/[0.08] text-slate-700 dark:text-slate-200'
+                            }`}
+                          >
+                            {isDup ? '重·' : ''}
+                            {b.title.slice(0, 8)} ¥{b.amount}
+                          </button>
+                        );
+                      })}
                     </div>
                     <button
                       type="button"
                       onClick={handleSaveAllScanned}
                       className="px-2.5 py-1 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-[10px] font-semibold shrink-0 cursor-pointer"
                     >
-                      一键全部记入({scannedBills.length})
+                      {scannedDupFlags.some(Boolean)
+                        ? `记入新增 (${scannedDupFlags.filter((d) => !d).length})`
+                        : `一键全部记入(${scannedBills.length})`}
                     </button>
                   </div>
                 )}
               </div>
             )}
+          </div>
+        )}
+
+        {/* 防重提醒条：当前待保存账单与已有记录疑似重复时即时警示 */}
+        {currentFormDup && (
+          <div className="px-4 pt-2">
+            <div className="rounded-xl bg-amber-500/12 border border-amber-500/25 px-3 py-1.5 text-[11px] text-amber-800 dark:text-amber-200 flex items-center justify-between gap-2">
+              <span className="truncate">
+                ⚠️ 已有相似账单：{currentFormDup.matched.date} 「{currentFormDup.matched.title}」¥
+                {currentFormDup.matched.amount}（{currentFormDup.reason}）
+              </span>
+            </div>
           </div>
         )}
 

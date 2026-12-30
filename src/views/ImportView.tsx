@@ -520,6 +520,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
       ({
         selected: _s,
         isDuplicate: _d,
+        duplicateReason: _dr,
         isRefundOrClosed: _r,
         isNeutral: _n,
         isPairedRefund: _pr,
@@ -908,7 +909,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
 
                           {item.isDuplicate && (
                             <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-rose-500/12 text-rose-600 dark:text-rose-400 font-semibold">
-                              已导入重复
+                              已重复{item.duplicateReason ? `·${item.duplicateReason}` : ''}
                             </span>
                           )}
                           {item.isNeutral && (

@@ -150,6 +150,8 @@ export interface Transaction {
 export interface ParsedBillItem extends Transaction {
   selected: boolean;
   isDuplicate: boolean;
+  /** 重复判定原因（如：同订单号、同时间同金额、跨账单同笔） */
+  duplicateReason?: string;
   isRefundOrClosed: boolean;
   isNeutral: boolean;
   /** 是否已被配对冲抵的独立退款流水（自动取消勾选避免重复计入收入） */

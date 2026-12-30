@@ -4,29 +4,36 @@ import {
   ArrowLeftRight,
   ArrowUp,
   Check,
+  ChevronRight,
   ExternalLink,
   Eye,
   EyeOff,
   FileUp,
   ImagePlus,
+  ListOrdered,
   Pencil,
   Plus,
+  Search,
   SlidersHorizontal,
   Trash2,
   Wallet,
   X,
 } from 'lucide-react';
+import { CategoryIcon } from '../components/CategoryIcon';
 import {
+  Category,
   Transaction,
   WalletAccount,
   WalletAccountKind,
   WalletCardThemeId,
+  WalletTransfer,
 } from '../types/ledger';
 import { formatCompactNumber } from '../utils/format';
 import { triggerHaptic } from '../utils/nativeBridge';
 import {
   WALLET_CARD_THEMES,
   WALLET_KIND_LABELS,
+  computeAccountStatement,
   computeWalletSnapshot,
   getWalletTheme,
   inferThemeForBankName,
@@ -35,6 +42,8 @@ import {
 interface WalletViewProps {
   accounts: WalletAccount[];
   transactions: Transaction[];
+  categories?: Category[];
+  transfers?: WalletTransfer[];
   selectedMonth: string;
   selectedAccountId: string;
   onSelectAccountId: (id: string) => void;
@@ -58,6 +67,7 @@ interface WalletViewProps {
     note?: string
   ) => boolean;
   onQuickAddForAccount: (account: WalletAccount) => void;
+  onSelectTransaction?: (tx: Transaction) => void;
   onGoImport: () => void;
   onNotify: (msg: string) => void;
 }
@@ -241,6 +251,8 @@ const CardNetworkBadge: React.FC<{ kind: WalletAccountKind; isLight?: boolean }>
 export const WalletView: React.FC<WalletViewProps> = ({
   accounts,
   transactions,
+  categories = [],
+  transfers = [],
   selectedMonth,
   selectedAccountId,
   onSelectAccountId,
@@ -253,6 +265,7 @@ export const WalletView: React.FC<WalletViewProps> = ({
   onCalibrateBalance,
   onTransfer,
   onQuickAddForAccount,
+  onSelectTransaction,
   onGoImport,
   onNotify,
 }) => {
@@ -286,6 +299,13 @@ export const WalletView: React.FC<WalletViewProps> = ({
   const [showCalibrateModal, setShowCalibrateModal] = useState(false);
   const [calibrateDraft, setCalibrateDraft] = useState('');
 
+  // 单卡流水与原有金额详情弹窗
+  const [showStatementModal, setShowStatementModal] = useState(false);
+  const [statementScope, setStatementScope] = useState<'all' | 'month'>('all');
+  const [statementFlow, setStatementFlow] = useState<'all' | 'expense' | 'income' | 'transfer'>('all');
+  const [statementQuery, setStatementQuery] = useState('');
+  const [statementLimit, setStatementLimit] = useState(60);
+
   // 转账弹窗
   const [showTransferModal, setShowTransferModal] = useState(false);
   const [transferFromId, setTransferFromId] = useState('');
@@ -313,6 +333,50 @@ export const WalletView: React.FC<WalletViewProps> = ({
   const activeSummary =
     snapshot.byAccountId.get(selectedAccountId) || snapshot.summaries[0] || null;
   const activeAccount = activeSummary?.account || null;
+
+  const categoryMap = useMemo(
+    () => new Map(categories.map((c) => [c.id, c])),
+    [categories]
+  );
+
+  const activeStatement = useMemo(
+    () =>
+      activeAccount
+        ? computeAccountStatement(activeAccount, accounts, transactions, transfers)
+        : null,
+    [activeAccount, accounts, transactions, transfers]
+  );
+
+  const filteredStatementItems = useMemo(() => {
+    if (!activeStatement) return [];
+    const q = statementQuery.trim().toLowerCase();
+    return activeStatement.items.filter((item) => {
+      if (statementScope === 'month' && !item.date.startsWith(selectedMonth)) return false;
+      if (statementFlow === 'transfer') {
+        if (item.entryType === 'transaction') return false;
+      } else if (statementFlow === 'expense') {
+        if (item.entryType !== 'transaction' || item.transaction?.type !== 'expense') return false;
+      } else if (statementFlow === 'income') {
+        if (item.entryType !== 'transaction' || item.transaction?.type !== 'income') return false;
+      }
+      if (q) {
+        const catName = item.transaction
+          ? categoryMap.get(item.transaction.categoryId)?.name || ''
+          : '转账';
+        const hay = `${item.title} ${item.subtitle || ''} ${catName} ${item.date}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [activeStatement, statementScope, statementFlow, statementQuery, selectedMonth, categoryMap]);
+
+  const openStatement = () => {
+    setStatementScope('all');
+    setStatementFlow('all');
+    setStatementQuery('');
+    setStatementLimit(60);
+    setShowStatementModal(true);
+  };
   const netParts = splitMoneyParts(snapshot.netWorth);
 
   const handleSelectCard = (id: string) => {
@@ -908,44 +972,362 @@ export const WalletView: React.FC<WalletViewProps> = ({
 
       {/* 四格快捷操作栏（记一笔 / 转账 / 调余额 / 编辑） */}
       {activeAccount && (
-        <div className="grid grid-cols-4 gap-2">
-          {[
-            {
-              label: '记一笔',
-              icon: Plus,
-              onClick: () => onQuickAddForAccount(activeAccount),
-            },
-            {
-              label: '转账',
-              icon: ArrowLeftRight,
-              onClick: openTransfer,
-            },
-            {
-              label: '调余额',
-              icon: SlidersHorizontal,
-              onClick: openCalibrate,
-            },
-            {
-              label: '编辑',
-              icon: Pencil,
-              onClick: () => openEditCard(activeAccount),
-            },
-          ].map((act) => {
-            const Icon = act.icon;
-            return (
+        <div className="space-y-2.5">
+          <div className="grid grid-cols-4 gap-2">
+            {[
+              {
+                label: '记一笔',
+                icon: Plus,
+                onClick: () => onQuickAddForAccount(activeAccount),
+              },
+              {
+                label: '转账',
+                icon: ArrowLeftRight,
+                onClick: openTransfer,
+              },
+              {
+                label: '调余额',
+                icon: SlidersHorizontal,
+                onClick: openCalibrate,
+              },
+              {
+                label: '编辑',
+                icon: Pencil,
+                onClick: () => openEditCard(activeAccount),
+              },
+            ].map((act) => {
+              const Icon = act.icon;
+              return (
+                <button
+                  key={act.label}
+                  type="button"
+                  onClick={act.onClick}
+                  className="bg-white dark:bg-[#131620] border border-slate-200/70 dark:border-white/[0.07] rounded-2xl py-3 flex flex-col items-center justify-center gap-1.5 shadow-2xs active:scale-95 transition-transform cursor-pointer"
+                >
+                  <Icon className="w-4 h-4 text-slate-700 dark:text-slate-200" />
+                  <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                    {act.label}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* 精简入口：一键查看当前卡片流水明细与原有基准金额 */}
+          {activeStatement && (
+            <button
+              type="button"
+              onClick={openStatement}
+              className="w-full bg-white dark:bg-[#131620] border border-slate-200/70 dark:border-white/[0.07] rounded-2xl px-3.5 py-3 flex items-center justify-between gap-2.5 shadow-2xs active:scale-[0.99] transition-transform cursor-pointer text-left"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-slate-100 dark:bg-white/[0.07] text-slate-700 dark:text-slate-200 flex items-center justify-center shrink-0">
+                  <ListOrdered className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                    查看「{activeAccount.name}」流水与原有金额
+                  </div>
+                  <div className="text-[11px] text-slate-400 mt-0.5 tabular-nums truncate">
+                    原有{' '}
+                    {privacyHidden
+                      ? '¥••••'
+                      : `${activeStatement.baseBalance < 0 ? '-' : ''}¥${formatCompactNumber(
+                          Math.abs(activeStatement.baseBalance)
+                        )}`}
+                    {' · '}变动{' '}
+                    <span
+                      className={
+                        activeStatement.deltaSinceBase > 0
+                          ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                          : activeStatement.deltaSinceBase < 0
+                          ? 'text-rose-500 dark:text-rose-400 font-semibold'
+                          : ''
+                      }
+                    >
+                      {privacyHidden
+                        ? '••••'
+                        : `${activeStatement.deltaSinceBase >= 0 ? '+' : '-'}¥${formatCompactNumber(
+                            Math.abs(activeStatement.deltaSinceBase)
+                          )}`}
+                    </span>
+                    {' · '}共 {activeStatement.totalCount} 笔
+                  </div>
+                </div>
+              </div>
+              <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* ==================== 0. 某张银行卡/钱包完整流水与原有金额弹窗 ==================== */}
+      {showStatementModal && activeAccount && activeStatement && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/45 backdrop-blur-[2px] animate-fade-in">
+          <div className="w-full max-w-[430px] bg-white dark:bg-[#131620] rounded-t-[28px] shadow-2xl flex flex-col max-h-[90dvh] overflow-hidden animate-sheet-up">
+            {/* 顶栏 */}
+            <div className="flex items-center justify-between px-4 py-3.5 border-b border-slate-100 dark:border-white/[0.06] shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <span
+                  className="w-2.5 h-2.5 rounded-full shrink-0"
+                  style={{ backgroundColor: getWalletTheme(activeAccount.themeId).edgeColor }}
+                />
+                <h3 className="text-base font-bold text-slate-900 dark:text-white truncate">
+                  {activeAccount.name} · 流水与余额明细
+                </h3>
+              </div>
               <button
-                key={act.label}
                 type="button"
-                onClick={act.onClick}
-                className="bg-white dark:bg-[#131620] border border-slate-200/70 dark:border-white/[0.07] rounded-2xl py-3 flex flex-col items-center justify-center gap-1.5 shadow-2xs active:scale-95 transition-transform cursor-pointer"
+                onClick={() => setShowStatementModal(false)}
+                className="w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:bg-slate-100 dark:hover:bg-white/[0.06] cursor-pointer shrink-0"
               >
-                <Icon className="w-4 h-4 text-slate-700 dark:text-slate-200" />
-                <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                  {act.label}
-                </span>
+                <X className="w-4 h-4" />
               </button>
-            );
-          })}
+            </div>
+
+            {/* 原有金额 / 校准后变动 / 当前余额 三栏概览 */}
+            <div className="px-4 pt-3 pb-2.5 bg-slate-50/80 dark:bg-white/[0.02] border-b border-slate-100 dark:border-white/[0.06] space-y-2.5 shrink-0">
+              <div className="grid grid-cols-3 gap-2">
+                <div className="rounded-2xl bg-white dark:bg-[#171B26] border border-slate-200/70 dark:border-white/[0.06] px-2.5 py-2">
+                  <div className="text-[10px] text-slate-400 truncate">
+                    原有金额{activeAccount.balanceUpdatedAt > 0 ? `(${formatSyncShortDate(activeAccount.balanceUpdatedAt).replace('已同步 ', '')})` : '(初始)'}
+                  </div>
+                  <div className="text-sm font-bold text-slate-900 dark:text-white tabular-nums mt-0.5 truncate">
+                    {privacyHidden
+                      ? '¥••••'
+                      : `${activeStatement.baseBalance < 0 ? '-' : ''}¥${formatCompactNumber(
+                          Math.abs(activeStatement.baseBalance)
+                        )}`}
+                  </div>
+                </div>
+
+                <div className="rounded-2xl bg-white dark:bg-[#171B26] border border-slate-200/70 dark:border-white/[0.06] px-2.5 py-2">
+                  <div className="text-[10px] text-slate-400 truncate">校准后净变动</div>
+                  <div
+                    className={`text-sm font-bold tabular-nums mt-0.5 truncate ${
+                      activeStatement.deltaSinceBase > 0
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : activeStatement.deltaSinceBase < 0
+                        ? 'text-rose-500 dark:text-rose-400'
+                        : 'text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {privacyHidden
+                      ? '••••'
+                      : `${activeStatement.deltaSinceBase >= 0 ? '+' : '-'}¥${formatCompactNumber(
+                          Math.abs(activeStatement.deltaSinceBase)
+                        )}`}
+                  </div>
+                </div>
+
+                <div className="rounded-2xl bg-slate-900 dark:bg-white px-2.5 py-2">
+                  <div className="text-[10px] text-white/70 dark:text-slate-500 truncate">当前余额</div>
+                  <div className="text-sm font-bold text-white dark:text-slate-950 tabular-nums mt-0.5 truncate">
+                    {privacyHidden
+                      ? '¥••••'
+                      : `${activeStatement.currentBalance < 0 ? '-' : ''}¥${formatCompactNumber(
+                          Math.abs(activeStatement.currentBalance)
+                        )}`}
+                  </div>
+                </div>
+              </div>
+
+              {/* 筛选与搜索栏 */}
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                {(
+                  [
+                    ['all', `全部 (${activeStatement.totalCount})`],
+                    ['month', `本月 (${selectedMonth.slice(5)}月)`],
+                  ] as const
+                ).map(([k, label]) => (
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() => setStatementScope(k)}
+                    className={`px-2.5 py-1 rounded-xl text-[11px] font-semibold shrink-0 cursor-pointer ${
+                      statementScope === k
+                        ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-950'
+                        : 'bg-white dark:bg-[#171B26] text-slate-500 dark:text-slate-300 border border-slate-200/70 dark:border-white/[0.06]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+                <span className="w-px h-3.5 bg-slate-200 dark:bg-white/10 shrink-0 mx-0.5" />
+                {(
+                  [
+                    ['all', '全部类型'],
+                    ['expense', '支出'],
+                    ['income', '收入'],
+                    ['transfer', '互转'],
+                  ] as const
+                ).map(([k, label]) => (
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() => setStatementFlow(k)}
+                    className={`px-2.5 py-1 rounded-xl text-[11px] font-medium shrink-0 cursor-pointer ${
+                      statementFlow === k
+                        ? 'bg-indigo-600 text-white'
+                        : 'bg-white dark:bg-[#171B26] text-slate-500 dark:text-slate-300 border border-slate-200/70 dark:border-white/[0.06]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={statementQuery}
+                  onChange={(e) => setStatementQuery(e.target.value)}
+                  placeholder="搜索该卡商户、商品、分类或日期..."
+                  className="w-full bg-white dark:bg-[#171B26] border border-slate-200/80 dark:border-white/[0.08] rounded-xl pl-8 pr-7 py-1.5 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none"
+                />
+                {statementQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setStatementQuery('')}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 text-slate-400 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* 流水列表 */}
+            <div className="flex-1 overflow-y-auto no-scrollbar divide-y divide-slate-100 dark:divide-white/[0.05] safe-pb">
+              {filteredStatementItems.length === 0 ? (
+                <div className="py-12 px-6 text-center space-y-2">
+                  <p className="text-sm font-medium text-slate-500 dark:text-slate-400">
+                    暂无匹配的该卡流水记录
+                  </p>
+                  <p className="text-[11px] text-slate-400">
+                    点击「记一笔」或导入对应银行/渠道账单即可自动汇总到这里
+                  </p>
+                </div>
+              ) : (
+                <>
+                  {filteredStatementItems.slice(0, statementLimit).map((item) => {
+                    const tx = item.transaction;
+                    const cat = tx ? categoryMap.get(tx.categoryId) : undefined;
+                    const isTransfer = item.entryType !== 'transaction';
+                    const isPositive = item.signedDelta > 0;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        disabled={!tx || !onSelectTransaction}
+                        onClick={() => {
+                          if (tx && onSelectTransaction) {
+                            setShowStatementModal(false);
+                            onSelectTransaction(tx);
+                          }
+                        }}
+                        className={`w-full px-4 py-3 flex items-center gap-3 text-left transition-colors ${
+                          tx && onSelectTransaction
+                            ? 'hover:bg-slate-50 dark:hover:bg-white/[0.03] cursor-pointer'
+                            : 'cursor-default'
+                        }`}
+                      >
+                        {isTransfer ? (
+                          <div className="w-9 h-9 rounded-2xl bg-indigo-500/12 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                            <ArrowLeftRight className="w-4 h-4" />
+                          </div>
+                        ) : (
+                          <CategoryIcon
+                            icon={cat?.icon || 'Tag'}
+                            color={cat?.color || '#64748B'}
+                            size="sm"
+                          />
+                        )}
+
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[13px] font-semibold text-slate-900 dark:text-white truncate">
+                              {item.title}
+                            </span>
+                            {tx?.isRefunded && (
+                              <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-teal-500/15 text-teal-700 dark:text-teal-300 shrink-0">
+                                退款
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1.5 mt-0.5 text-[11px] text-slate-400">
+                            <span className="tabular-nums shrink-0">
+                              {item.date} {item.time}
+                            </span>
+                            {!isTransfer && cat && (
+                              <>
+                                <span>·</span>
+                                <span
+                                  className="shrink-0 font-medium"
+                                  style={{ color: cat.color }}
+                                >
+                                  {cat.name}
+                                </span>
+                              </>
+                            )}
+                            {item.subtitle && (
+                              <span className="truncate">· {item.subtitle}</span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="text-right shrink-0">
+                          <div
+                            className={`text-sm font-bold tabular-nums ${
+                              tx?.isRefunded
+                                ? 'text-slate-400'
+                                : isTransfer
+                                ? 'text-indigo-600 dark:text-indigo-400'
+                                : isPositive
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-slate-900 dark:text-white'
+                            }`}
+                          >
+                            {privacyHidden
+                              ? '••••'
+                              : tx?.isRefunded
+                              ? '¥0.00'
+                              : `${isPositive ? '+' : '-'}¥${formatCompactNumber(item.amount)}`}
+                          </div>
+                          <div className="text-[10px] text-slate-400 tabular-nums mt-0.5">
+                            {item.countedInBalance &&
+                            item.balanceBefore !== undefined &&
+                            item.balanceAfter !== undefined
+                              ? privacyHidden
+                                ? '原 •• → 余 ••'
+                                : `原¥${formatCompactNumber(item.balanceBefore)} → 余¥${formatCompactNumber(
+                                    item.balanceAfter
+                                  )}`
+                              : isTransfer
+                              ? '内部互转'
+                              : '校准前历史'}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+
+                  {filteredStatementItems.length > statementLimit && (
+                    <div className="p-3">
+                      <button
+                        type="button"
+                        onClick={() => setStatementLimit((n) => n + 60)}
+                        className="w-full h-9 rounded-xl bg-slate-100 dark:bg-white/[0.06] text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer"
+                      >
+                        加载更多（还有 {filteredStatementItems.length - statementLimit} 笔）
+                      </button>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
         </div>
       )}
 

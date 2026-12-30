@@ -3,6 +3,7 @@ import {
   WalletAccount,
   WalletAccountKind,
   WalletCardThemeId,
+  WalletTransfer,
 } from '../types/ledger';
 
 export interface WalletCardTheme {
@@ -331,5 +332,160 @@ export function computeWalletSnapshot(
     includedCount,
     summaries,
     byAccountId,
+  };
+}
+
+export interface WalletStatementItem {
+  id: string;
+  entryType: 'transaction' | 'transfer_in' | 'transfer_out';
+  date: string;
+  time: string;
+  timestamp: number;
+  title: string;
+  subtitle?: string;
+  amount: number;
+  /** 对该卡片余额的净影响（正为加，负为减） */
+  signedDelta: number;
+  /** 是否计入了当前实时余额（校准前的历史账单为 false） */
+  countedInBalance: boolean;
+  /** 该笔交易变动前的卡片余额（仅 countedInBalance 为 true 时有精确值） */
+  balanceBefore?: number;
+  /** 该笔交易变动后的卡片余额（仅 countedInBalance 为 true 时有精确值） */
+  balanceAfter?: number;
+  transaction?: Transaction;
+  counterpartyAccountName?: string;
+}
+
+export interface WalletAccountStatement {
+  account: WalletAccount;
+  baseBalance: number;
+  currentBalance: number;
+  deltaSinceBase: number;
+  totalIncome: number;
+  totalExpense: number;
+  totalCount: number;
+  items: WalletStatementItem[];
+}
+
+/**
+ * 计算某张银行卡/钱包账户的完整流水明细、原有基准金额、校准后净变动及每笔交易前后余额变化
+ */
+export function computeAccountStatement(
+  account: WalletAccount,
+  accounts: WalletAccount[],
+  transactions: Transaction[],
+  transfers: WalletTransfer[] = []
+): WalletAccountStatement {
+  const sortedAccounts = [...accounts].sort((a, b) => a.order - b.order);
+  const accNameMap = new Map(sortedAccounts.map((a) => [a.id, a.name]));
+
+  const matchedTxs: Array<{
+    tx: Transaction;
+    signedDelta: number;
+    countedInBalance: boolean;
+    effectiveSyncTs: number;
+  }> = [];
+
+  let totalIncome = 0;
+  let totalExpense = 0;
+  let deltaSinceBase = 0;
+
+  for (let i = 0; i < transactions.length; i++) {
+    const tx = transactions[i];
+    const matched = matchTransactionToAccount(tx, sortedAccounts);
+    if (!matched || matched.id !== account.id) continue;
+
+    const amt = tx.isRefunded ? 0 : tx.amount;
+    if (tx.type === 'income') totalIncome += amt;
+    else totalExpense += amt;
+
+    const effectiveSyncTs = Math.max(tx.timestamp, tx.walletSyncAt ?? 0);
+    const countedInBalance =
+      account.balanceUpdatedAt === 0 || effectiveSyncTs > account.balanceUpdatedAt;
+    const signedDelta = tx.type === 'income' ? amt : -amt;
+    if (countedInBalance) {
+      deltaSinceBase += signedDelta;
+    }
+
+    matchedTxs.push({
+      tx,
+      signedDelta,
+      countedInBalance,
+      effectiveSyncTs,
+    });
+  }
+
+  const currentBalance = Math.round((account.baseBalance + deltaSinceBase) * 100) / 100;
+
+  // 对计入实时余额的流水按「最新 -> 最旧」倒推每笔变动前/变动后的精确余额
+  const syncedRows = matchedTxs
+    .filter((m) => m.countedInBalance)
+    .sort((a, b) => b.effectiveSyncTs - a.effectiveSyncTs || b.tx.timestamp - a.tx.timestamp);
+
+  const balanceTraceMap = new Map<string, { before: number; after: number }>();
+  let running = currentBalance;
+  for (const row of syncedRows) {
+    const after = Math.round(running * 100) / 100;
+    const before = Math.round((running - row.signedDelta) * 100) / 100;
+    balanceTraceMap.set(row.tx.id, { before, after });
+    running = before;
+  }
+
+  const items: WalletStatementItem[] = matchedTxs.map(({ tx, signedDelta, countedInBalance }) => {
+    const trace = balanceTraceMap.get(tx.id);
+    return {
+      id: tx.id,
+      entryType: 'transaction',
+      date: tx.date,
+      time: tx.time,
+      timestamp: tx.timestamp,
+      title: tx.title,
+      subtitle: tx.note && tx.note !== tx.title ? tx.note : undefined,
+      amount: tx.isRefunded ? 0 : tx.amount,
+      signedDelta,
+      countedInBalance,
+      balanceBefore: trace?.before,
+      balanceAfter: trace?.after,
+      transaction: tx,
+    };
+  });
+
+  // 合并该账户的内部互转记录
+  for (const trf of transfers) {
+    if (trf.fromAccountId !== account.id && trf.toAccountId !== account.id) continue;
+    const isOut = trf.fromAccountId === account.id;
+    const peerId = isOut ? trf.toAccountId : trf.fromAccountId;
+    const peerName = accNameMap.get(peerId) || '其他账户';
+    const ts = Date.parse(trf.createdAt) || Date.parse(`${trf.date}T12:00:00`) || 0;
+    const d = new Date(ts);
+    const timeStr = Number.isNaN(d.getTime())
+      ? '00:00'
+      : `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    items.push({
+      id: trf.id,
+      entryType: isOut ? 'transfer_out' : 'transfer_in',
+      date: trf.date,
+      time: timeStr,
+      timestamp: ts,
+      title: isOut ? `转出至 ${peerName}` : `转入自 ${peerName}`,
+      subtitle: trf.note || '账户内部互转（已计入基准余额）',
+      amount: trf.amount,
+      signedDelta: isOut ? -trf.amount : trf.amount,
+      countedInBalance: false,
+      counterpartyAccountName: peerName,
+    });
+  }
+
+  items.sort((a, b) => b.timestamp - a.timestamp);
+
+  return {
+    account,
+    baseBalance: Math.round(account.baseBalance * 100) / 100,
+    currentBalance,
+    deltaSinceBase: Math.round(deltaSinceBase * 100) / 100,
+    totalIncome: Math.round(totalIncome * 100) / 100,
+    totalExpense: Math.round(totalExpense * 100) / 100,
+    totalCount: items.length,
+    items,
   };
 }

@@ -5,12 +5,23 @@ export interface ReleaseNoteEntry {
   highlights: string[];
 }
 
-export const APP_VERSION = '1.6.4';
+export const APP_VERSION = '1.6.5';
 
 /** 云端版本公告牌地址（安卓 APK 启动时自动检测此地址，发现新版即弹窗一键下载覆盖升级） */
 export const REMOTE_VERSION_URL = 'https://qingzhang-share.pages.dev/version.json';
 
 export const RELEASE_NOTES: ReleaseNoteEntry[] = [
+  {
+    version: '1.6.5',
+    date: '2026-12-30',
+    title: '轻账 v1.6.5 银行卡流水与原有金额明细、全站智能防重导入',
+    highlights: [
+      '钱包页新增「查看某张银行卡/钱包完整流水与原有金额」：选中任意卡片点下方「流水与原有金额」即可查看原有基准金额、校准后净变动与当前余额三栏对账，每笔流水清晰标出变动前/后余额（原¥X → 余¥Y）及账户内部互转记录',
+      '单卡流水支持按全部/本月、支出/收入/互转筛选与关键词搜索，点击任意一条流水可直接打开详情页编辑分类、金额或切换支付卡',
+      '全新全站 4 层智能防重引擎：修复改名、AI 补全或切换支付卡后重导重复的问题，自动拦截「截图识图 vs 微信/支付宝 CSV vs 无具体时刻银行 PDF 财付通代付」跨渠道重复，并在预览页标明重复原因',
+      '底部「+ 记一笔 / 识图填单」与安卓通知栏自动记账同步接入防重：检测到相似账单立即黄色警示，多笔截图批量记入自动跳过重复项，单笔保存需二次确认防手滑重记，同时绝不误伤同日不同时间多次正常消费',
+    ],
+  },
   {
     version: '1.6.4',
     date: '2026-12-28',

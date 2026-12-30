@@ -9,6 +9,11 @@ import {
   TransactionType,
 } from '../types/ledger';
 import { buildLocalLearningIndex, categorizeTransaction } from './categorizer';
+import {
+  addTransactionToDedupIndex,
+  buildDedupIndex,
+  findDuplicateTransaction,
+} from './dedupEngine';
 
 const GENERIC_MERCHANT_NAMES = new Set([
   '',
@@ -687,17 +692,6 @@ function buildDisplayTitle(merchant?: string, product?: string, rawCategory?: st
   return rawCategory || '账单消费';
 }
 
-function makeFingerprint(
-  date: string,
-  time: string,
-  amount: number,
-  type: TransactionType,
-  merchant?: string,
-  product?: string
-): string {
-  return `${date}|${time}|${amount.toFixed(2)}|${type}|${merchant || ''}|${product || ''}`;
-}
-
 export function parseBillRows(
   rows: string[][],
   fileName: string,
@@ -740,20 +734,7 @@ export function parseBillRows(
   let latestBankBalance: BankLatestBalance | undefined;
   let firstBankRowTs: number | null = null;
 
-  const existingExternalKeys = new Set<string>();
-  const existingFingerprints = new Set<string>();
-  for (const tx of existingTransactions) {
-    if (tx.externalId) {
-      existingExternalKeys.add(`${tx.source}:${tx.externalId}`);
-    }
-    const effectiveAmt = tx.originalAmount ?? tx.amount;
-    existingFingerprints.add(
-      makeFingerprint(tx.date, tx.time, effectiveAmt, tx.type, tx.merchant, tx.product)
-    );
-  }
-
-  const seenInBatchExternal = new Set<string>();
-  const seenInBatchFingerprint = new Set<string>();
+  const dedupIndex = buildDedupIndex(existingTransactions);
   const learningIndex = buildLocalLearningIndex(existingTransactions);
   const items: ParsedBillItem[] = [];
 
@@ -941,24 +922,30 @@ export function parseBillRows(
 
     const isRefundOrClosed = isClosed;
 
-    const externalKey = externalId ? `${platform}:${externalId}` : '';
-    const fingerprint = makeFingerprint(
-      parsedTime.date,
-      parsedTime.time,
-      amount,
-      type,
-      merchant,
-      product
+    const title = buildDisplayTitle(merchant, product, rawCategory);
+    const resolvedSource: 'wechat' | 'alipay' | 'bank' =
+      platform === 'wechat'
+        ? 'wechat'
+        : platform === 'alipay'
+        ? 'alipay'
+        : 'bank';
+    const dupMatch = findDuplicateTransaction(
+      {
+        type,
+        amount,
+        date: parsedTime.date,
+        time: parsedTime.time,
+        timestamp: parsedTime.timestamp,
+        source: resolvedSource,
+        merchant,
+        product,
+        title,
+        externalId: externalId || undefined,
+      },
+      dedupIndex
     );
-
-    const isDuplicate = Boolean(
-      (externalKey && (existingExternalKeys.has(externalKey) || seenInBatchExternal.has(externalKey))) ||
-        existingFingerprints.has(fingerprint) ||
-        seenInBatchFingerprint.has(fingerprint)
-    );
-
-    if (externalKey) seenInBatchExternal.add(externalKey);
-    seenInBatchFingerprint.add(fingerprint);
+    const isDuplicate = Boolean(dupMatch);
+    const duplicateReason = dupMatch?.reason;
 
     const categorization = categorizeTransaction(
       {
@@ -974,14 +961,13 @@ export function parseBillRows(
       learningIndex
     );
 
-    const title = buildDisplayTitle(merchant, product, rawCategory);
     // 已全额退款的支出行保留并默认勾选（计入支出 ¥0 并标注退款）；仅交易关闭/重复/中性交易默认取消勾选
     const selected = !isDuplicate && !isNeutral && !isClosed;
 
     if (!minDate || parsedTime.date < minDate) minDate = parsedTime.date;
     if (!maxDate || parsedTime.date > maxDate) maxDate = parsedTime.date;
 
-    items.push({
+    const builtItem: ParsedBillItem = {
       id: `imp_${platform}_${i}_${parsedTime.timestamp}_${Math.random().toString(36).slice(2, 7)}`,
       type,
       amount: effectiveAmount,
@@ -993,12 +979,7 @@ export function parseBillRows(
       date: parsedTime.date,
       time: parsedTime.time,
       timestamp: parsedTime.timestamp,
-      source:
-        platform === 'wechat'
-          ? 'wechat'
-          : platform === 'alipay'
-          ? 'alipay'
-          : 'bank',
+      source: resolvedSource,
       bankName: detectedBankName,
       paymentMethod:
         paymentMethod || (platform === 'bank' ? detectedBankName : undefined),
@@ -1013,12 +994,19 @@ export function parseBillRows(
       refundNote,
       selected,
       isDuplicate,
+      duplicateReason,
       isRefundOrClosed,
       isNeutral,
       rawStatus,
       rawFlow: rawFlow || (combinedText.includes('收入') ? '收入' : '/'),
       confidence: isRefunded ? 'high' : categorization.confidence,
-    });
+    };
+
+    items.push(builtItem);
+    // 将未重复的非关闭有效条目写入本批次索引，拦截同文件/多页 PDF 重复行（同时尊重不同订单号）
+    if (!isDuplicate && !isClosed) {
+      addTransactionToDedupIndex(dedupIndex, builtItem);
+    }
   }
 
   // ==================== 二次扫描：自动识别「购买消费 + 独立退款」相同流水并冲抵为支出 ¥0 ====================

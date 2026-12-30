@@ -11,6 +11,11 @@ import { UpdateNoticeModal } from './components/UpdateNoticeModal';
 import { useLedgerStore } from './hooks/useLedgerStore';
 import { BillSource, TabKey, Transaction, WalletAccount } from './types/ledger';
 import { buildLocalLearningIndex, categorizeTransaction } from './utils/categorizer';
+import {
+  addTransactionToDedupIndex,
+  buildDedupIndex,
+  findDuplicateTransaction,
+} from './utils/dedupEngine';
 import { getCurrentMonthString } from './utils/format';
 import {
   NativeSharedPayload,
@@ -233,9 +238,7 @@ export function App() {
         return;
       }
       const currentStore = storeRef.current;
-      const existingExtIds = new Set(
-        currentStore.transactions.map((t) => t.externalId).filter(Boolean) as string[]
-      );
+      const dedupIndex = buildDedupIndex(currentStore.transactions);
       const learningIndex =
         currentStore.transactions.length > 0
           ? buildLocalLearningIndex(currentStore.transactions)
@@ -250,13 +253,32 @@ export function App() {
 
       for (const raw of rawItems) {
         if (!raw?.id || processedNotifIdsRef.current.has(raw.id)) continue;
-        if (existingExtIds.has(raw.id)) continue;
 
         const parsed = parsePaymentNotification(raw);
         if (!parsed) continue;
 
+        if (
+          findDuplicateTransaction(
+            {
+              type: parsed.type,
+              amount: parsed.amount,
+              date: parsed.date,
+              time: parsed.time,
+              timestamp: parsed.timestamp,
+              source: parsed.source,
+              merchant: parsed.merchant,
+              product: parsed.product,
+              title: parsed.title,
+              externalId: parsed.externalId,
+            },
+            dedupIndex
+          )
+        ) {
+          processedNotifIdsRef.current.add(raw.id);
+          continue;
+        }
+
         processedNotifIdsRef.current.add(raw.id);
-        existingExtIds.add(raw.id);
 
         const catRes = categorizeTransaction(
           {
@@ -271,7 +293,7 @@ export function App() {
           learningIndex
         );
 
-        currentStore.addTransaction({
+        const createdTx = currentStore.addTransaction({
           type: parsed.type,
           amount: parsed.amount,
           categoryId: catRes.categoryId,
@@ -288,6 +310,7 @@ export function App() {
           matchReason: catRes.matchReason,
           matchedKeyword: catRes.matchedKeyword,
         });
+        addTransactionToDedupIndex(dedupIndex, createdTx);
 
         if (parsed.latestBankBalance) {
           currentStore.syncBankBalanceToWallet(parsed.latestBankBalance);
@@ -570,6 +593,8 @@ export function App() {
               <WalletView
                 accounts={store.walletAccounts}
                 transactions={store.transactions}
+                categories={store.categories}
+                transfers={store.walletTransfers}
                 selectedMonth={selectedMonth}
                 selectedAccountId={store.walletSelectedAccountId}
                 onSelectAccountId={store.setWalletSelectedAccountId}
@@ -589,6 +614,7 @@ export function App() {
                   });
                   setQuickAddOpen(true);
                 }}
+                onSelectTransaction={setEditingTx}
                 onGoImport={() => setActiveTab('import')}
                 onNotify={showToast}
               />
